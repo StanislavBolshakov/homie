@@ -1,0 +1,18 @@
+# An Exposure that names an address: the names of a host outside the cluster.
+# No Service, no route, no check: the DNS providers get an `A` record, or an
+# `AAAA` record for an IPv6 address. Inside only: an external publication is
+# refused with an address.
+apiVersion: homie.twistedminds.ru/v1alpha1
+kind: Exposure
+metadata:
+  name: proxmox
+  namespace: infra
+spec:
+  address: 192.0.2.10
+  internal:
+    enabled: true
+    hostnames:
+      - host-01.home.example.com
+  external:
+    enabled: false
+    hostnames: []

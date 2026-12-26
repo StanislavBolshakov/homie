@@ -1,0 +1,3 @@
+# The files keep LF on every platform: the shell scripts run under Linux,
+# and a line that ends in CRLF breaks them there.
+* text=auto eol=lf

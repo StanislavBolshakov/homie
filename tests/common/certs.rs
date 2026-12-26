@@ -1,0 +1,269 @@
+//! The certificates of the tests: a CA of the house, certificates it issued,
+//! and one of a stranger. Made with the `openssl` of the host, once per test
+//! binary.
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+
+use rustls::ServerConfig;
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+
+use super::{HOSTNAME, OTHER_HOSTNAME};
+
+/// A private CA and certificates it issued.
+pub struct Fixture {
+    dir: PathBuf,
+    /// The CA the check is told to trust.
+    pub ca: PathBuf,
+    /// A certificate for [`HOSTNAME`], signed by `ca`.
+    pub cert: (PathBuf, PathBuf),
+    /// A certificate for [`HOSTNAME`], signed by a CA nobody is told to trust.
+    pub untrusted_cert: (PathBuf, PathBuf),
+    /// A certificate for [`OTHER_HOSTNAME`], signed by `ca`.
+    pub other_cert: (PathBuf, PathBuf),
+    /// A certificate for `*.<domain of HOSTNAME>`, signed by `ca`.
+    pub wildcard_cert: (PathBuf, PathBuf),
+    /// A certificate for [`HOSTNAME`] whose validity is over, signed by `ca`.
+    pub expired_cert: (PathBuf, PathBuf),
+}
+
+impl Fixture {
+    /// Creates the CA and the certificates with the `openssl` of the host.
+    /// Once per test binary: [`fixture`] keeps it.
+    pub fn new() -> Self {
+        let dir = scratch_dir();
+        // What a former run left is replaced.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a directory for the certificates");
+        create_ca(&dir, "ca");
+        create_ca(&dir, "stranger");
+        let domain = HOSTNAME
+            .split_once('.')
+            .map_or(HOSTNAME.to_owned(), |(_, rest)| format!("*.{rest}"));
+        Self {
+            dir: dir.clone(),
+            cert: issue(&dir, "ca", HOSTNAME, &format!("DNS:{HOSTNAME}")),
+            untrusted_cert: issue(&dir, "stranger", HOSTNAME, &format!("DNS:{HOSTNAME}")),
+            other_cert: issue(&dir, "ca", OTHER_HOSTNAME, &format!("DNS:{OTHER_HOSTNAME}")),
+            wildcard_cert: issue(&dir, "ca", "wildcard", &format!("DNS:{domain}")),
+            expired_cert: issue_expired(&dir, "ca", HOSTNAME),
+            ca: dir.join("ca.pem"),
+        }
+    }
+
+    /// The directory of the fixture, for files a test wants to be wrong.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// The fixture of this test binary, made once and shared by every test and
+/// by the stand-ins: two fixtures made at once would write the same files.
+pub fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(Fixture::new)
+}
+
+/// One directory for the files of the fixture of this test binary, used
+/// again by every run: in the build directory when Cargo says where it is,
+/// else in the temporary directory of the system. Every test binary has its
+/// own: Cargo runs them at once.
+fn scratch_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("homie-readiness-tests")
+        .join(env!("CARGO_CRATE_NAME"))
+}
+
+fn openssl(dir: &Path, args: &[&str]) {
+    let output = Command::new("openssl")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("openssl runs");
+    assert!(
+        output.status.success(),
+        "openssl {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn create_ca(dir: &Path, name: &str) {
+    openssl(
+        dir,
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-keyout",
+            &format!("{name}.key"),
+            "-out",
+            &format!("{name}.pem"),
+            "-days",
+            "3650",
+            "-subj",
+            &format!("/CN=Homie Test {name}"),
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ],
+    );
+}
+
+/// A certificate for `name`, signed by the CA `ca`, valid for `san`: the
+/// `subjectAltName` of the certificate, for instance `DNS:host` or `IP:127.0.0.1`.
+pub fn issue(dir: &Path, ca: &str, name: &str, san: &str) -> (PathBuf, PathBuf) {
+    let (csr, ext) = (format!("{ca}-{name}.csr"), format!("{ca}-{name}.ext"));
+    std::fs::write(dir.join(&ext), format!(
+        "subjectAltName={san}\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n"
+    )).unwrap();
+    openssl(
+        dir,
+        &[
+            "req",
+            "-new",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-keyout",
+            &format!("{ca}-{name}.key"),
+            "-out",
+            &csr,
+            "-subj",
+            &format!("/CN={name}"),
+        ],
+    );
+    openssl(
+        dir,
+        &[
+            "x509",
+            "-req",
+            "-in",
+            &csr,
+            "-CA",
+            &format!("{ca}.pem"),
+            "-CAkey",
+            &format!("{ca}.key"),
+            "-CAcreateserial",
+            "-out",
+            &format!("{ca}-{name}.pem"),
+            "-days",
+            "3650",
+            "-extfile",
+            &ext,
+        ],
+    );
+    (
+        dir.join(format!("{ca}-{name}.pem")),
+        dir.join(format!("{ca}-{name}.key")),
+    )
+}
+
+/// A certificate for `name`, signed by the CA `ca`, whose validity is long
+/// over: 2020, in both directions. A certificate issued and expired within
+/// one second is valid within that second.
+fn issue_expired(dir: &Path, ca: &str, name: &str) -> (PathBuf, PathBuf) {
+    let csr = format!("{ca}-expired-{name}.csr");
+    std::fs::write(
+        dir.join("expired-ca.conf"),
+        "[ ca ]
+default_ca = test_ca
+[ test_ca ]
+dir = .
+database = expired-index.txt
+serial = expired-serial
+new_certs_dir = expired-certs
+certificate = ca.pem
+private_key = ca.key
+default_md = sha256
+policy = policy_any
+x509_extensions = v3
+[ policy_any ]
+commonName = supplied
+[ v3 ]
+subjectAltName = DNS:{name}
+basicConstraints = CA:FALSE
+"
+        .replace("{name}", name),
+    )
+    .unwrap();
+    std::fs::write(dir.join("expired-index.txt"), "").unwrap();
+    std::fs::write(dir.join("expired-serial"), "1000\n").unwrap();
+    let _ = std::fs::create_dir_all(dir.join("expired-certs"));
+    openssl(
+        dir,
+        &[
+            "req",
+            "-new",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-keyout",
+            &format!("{ca}-expired-{name}.key"),
+            "-out",
+            &csr,
+            "-subj",
+            &format!("/CN={name}"),
+        ],
+    );
+    openssl(
+        dir,
+        &[
+            "ca",
+            "-config",
+            "expired-ca.conf",
+            "-batch",
+            "-notext",
+            "-in",
+            &csr,
+            "-out",
+            &format!("{ca}-expired-{name}.pem"),
+            "-startdate",
+            "20200101000000Z",
+            "-enddate",
+            "20200102000000Z",
+        ],
+    );
+    (
+        dir.join(format!("{ca}-expired-{name}.pem")),
+        dir.join(format!("{ca}-expired-{name}.key")),
+    )
+}
+
+/// A TLS configuration for a server with `cert`.
+pub fn server_config(cert: &(PathBuf, PathBuf)) -> Arc<ServerConfig> {
+    server_config_with(cert, homie::crypto::provider())
+}
+
+/// The same, with a provider of the caller's: the groups of key exchange
+/// the server accepts are those of the provider.
+pub fn server_config_with(
+    cert: &(PathBuf, PathBuf),
+    provider: Arc<CryptoProvider>,
+) -> Arc<ServerConfig> {
+    let chain = CertificateDer::pem_file_iter(&cert.0)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_file(&cert.1).unwrap();
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .unwrap();
+    Arc::new(config)
+}

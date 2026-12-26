@@ -1,0 +1,55 @@
+# An example of the configuration, with documentation ranges only: every key
+# is listed, and an unknown one is refused at the start.
+#
+# A section that is absent is a provider that is off: nothing is asked of it,
+# and the condition of that provider says ProviderOff, which counts for
+# neither Ready nor Degraded. The internal names need one DNS provider at
+# least.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: homie
+  namespace: homie-system
+data:
+  config.yaml: |
+    clusterId: home-1              # owner identity in markers, one per cluster
+    driftIntervalSeconds: 600      # every Exposure is reconciled again after this
+    concurrency: 4                 # how many Exposures reconcile at once
+    internalVip: 192.0.2.10        # the target of the internal A records
+
+    routes:
+      renderer: traefik            # the only renderer today
+      entryPoints: { internal: private, external: public }
+      tls:
+        internal: { resolver: internal-ca }
+        external: { resolver: letsencrypt }
+
+    dns:                           # the records, in every DNS provider
+      ttlSeconds: 300              # of the A records and of the TXT markers
+
+    coredns:                       # remove the section: the provider is off
+      server: 192.0.2.53:1053      # RFC 2136 over TCP, signed with TSIG
+      zones: [home.example.com]    # the zones homie may write. The longest match wins
+      tsig:
+        keyName: homie-key.example.com
+        secretFile: /secrets/tsig/tsig.key   # base64, as CoreDNS reads it
+      timeoutSeconds: 10           # a bound on every exchange
+
+    mikrotik:                      # remove the section: the provider is off
+      url: https://192.0.2.1       # HTTPS only: the REST API of the router
+      caFile: /secrets/mikrotik/ca.crt       # optional: a CA of your own
+      usernameFile: /secrets/mikrotik/username
+      passwordFile: /secrets/mikrotik/password
+      timeoutSeconds: 15           # a bound on every request
+
+    readiness:                     # remove the section: no active check, no traffic
+      resolver: 192.0.2.53:53      # the DNS server the clients use
+      port: 443                    # the port of the entry points
+      caFiles: [/secrets/internal-ca/ca.crt]
+      insecureTLS: false           # off. On: every certificate of the entry point is accepted
+      timeouts: { dns: 5, tcp: 5, tls: 10, http: 10 }
+      schedule: { interval: 300, minInterval: 30, backoff: 5, maxBackoff: 120 }
+
+    log:
+      level: info                  # error, warn, info, debug or trace
+      format: text                 # text, or json

@@ -1,0 +1,66 @@
+# What Flux applies of the repository of HOMIE: `deploy/manifests/`,
+# through the kustomization that is committed there.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: homie
+  namespace: flux-system
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  # What leaves the repository leaves the cluster.
+  prune: true
+  # The deployment is rolled out before the Exposures of the site are
+  # applied: they are the next Kustomization (site.yaml).
+  wait: true
+  sourceRef:
+    kind: GitRepository
+    name: homie
+  path: ./deploy/manifests
+
+  # The image of the release, by digest: the deployment says `homie:<version>`.
+  images:
+    - name: homie
+      newName: registry.example.com/homie
+      digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+  # The Secrets, mounted where the configuration names them: the three names
+  # are those of the comments in deploy/manifests/deployment.yaml.
+  patches:
+    - target:
+        kind: Deployment
+        name: homie
+      patch: |-
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: homie
+          namespace: homie-system
+        spec:
+          template:
+            spec:
+              containers:
+                - name: homie
+                  volumeMounts:
+                    # coredns.tsig.secretFile
+                    - { name: tsig, mountPath: /secrets/tsig, readOnly: true }
+                    # mikrotik.caFile, usernameFile, passwordFile
+                    - { name: router, mountPath: /secrets/mikrotik, readOnly: true }
+                    # readiness.caFiles
+                    - { name: internal-ca, mountPath: /secrets/internal-ca, readOnly: true }
+              volumes:
+                # The TSIG key: `tsig.key`, base64.
+                - name: tsig
+                  secret:
+                    secretName: homie-tsig
+                # The router: `username`, `password`, and `ca.crt` if the
+                # certificate of the router is not of a CA in the system store.
+                - name: router
+                  secret:
+                    secretName: homie-mikrotik
+                # The CA that issued the certificate of the internal entry
+                # point.
+                - name: internal-ca
+                  secret:
+                    secretName: homie-internal-ca
