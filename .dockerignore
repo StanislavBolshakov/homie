@@ -1,0 +1,6 @@
+# The context of the image is the root of the repository, and the image takes
+# from it the two binaries that the CI puts under dist/ and nothing else: the
+# image holds a binary that was built from the committed Cargo.lock. The
+# Dockerfile is deploy/image/Dockerfile, given to the build on its command line.
+*
+!dist

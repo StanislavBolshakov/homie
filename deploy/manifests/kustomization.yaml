@@ -1,0 +1,12 @@
+# What `kubectl apply -k deploy/manifests/` installs, and what Flux applies
+# of this repository (deploy/examples/flux): the CRD, the namespace, RBAC
+# and the deployment. The configuration is not here: every key of it, with
+# what it means, is in deploy/examples/configmap.example.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - crd.json
+  - rbac.yaml
+  - deployment.yaml

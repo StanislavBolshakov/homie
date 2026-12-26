@@ -1,0 +1,22 @@
+# Architecture of HOMIE
+
+The design is one whole: a model of `Exposure` of its own, a renderer and
+the active check of a route
+([ADR 0001](../adr/0001-ingressroute-now-gateway-api-later.md)). What is
+written and what is not: the column "Today" of the components in
+[01](01-architecture.md), and the table of tests at its end.
+
+| Document | Subject |
+|---|---|
+| [01-architecture.md](01-architecture.md) | Components, reconciliation, order of operations, configuration, observability, code layout, tests |
+| [02-api.md](02-api.md) | The `Exposure` CRD: schema, validation, status, conditions, events |
+| [03-providers.md](03-providers.md) | Provider contract and the design of the Traefik, CoreDNS and MikroTik providers |
+| [04-ownership.md](04-ownership.md) | Owner identity, conflicts, re-creation, disaster recovery, finalizers |
+| [05-security.md](05-security.md) | Security model: trust boundaries, RBAC, secrets, TLS and TSIG, RouterOS rights |
+| [06-readiness.md](06-readiness.md) | The active check of a route: stages, reasons, schedule, configuration, limits, and the checks before a migration to Gateway API |
+| [ADR 0001](../adr/0001-ingressroute-now-gateway-api-later.md) | `IngressRoute` now, Gateway API later; a model of its own; why there is an active check |
+| [ADR 0002](../adr/0002-disabled-providers-do-not-degrade.md) | A provider that is off in the configuration counts for neither `Ready` nor `Degraded`; what stays an error |
+| [ADR 0003](../adr/0003-the-check-runs-after-the-records.md) | The active check runs after the records: a new Exposure is `Ready` on its first pass |
+| [ADR 0004](../adr/0004-a-name-outside-the-zones-is-not-applicable.md) | A name under no zone of a DNS provider is `NotApplicable` there, not a failure; a name no provider serves is `ZoneNotManaged` |
+| [ADR 0005](../adr/0005-an-exposure-may-name-an-address.md) | An Exposure may name an address instead of a Service: records only, `A` or `AAAA`, no route and no check; `serviceRef` becomes optional |
+

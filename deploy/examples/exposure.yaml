@@ -1,0 +1,18 @@
+# An Exposure: the Service `forgejo` of the namespace `git`, published on the
+# internal entry point under one name.
+apiVersion: homie.twistedminds.ru/v1alpha1
+kind: Exposure
+metadata:
+  name: git
+  namespace: git
+spec:
+  serviceRef:
+    name: forgejo
+    port: 3000
+  internal:
+    enabled: true
+    hostnames:
+      - git.home.example.com
+  external:
+    enabled: false
+    hostnames: []

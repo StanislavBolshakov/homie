@@ -1,0 +1,145 @@
+# The gate (tests/scripts/check.sh: the format, the lints, the tests and the
+# line count), the audit of the dependencies against the published advisories,
+# and on a tag `vX.Y.Z` the image of the two architectures, published to
+# the registry of the repository, its digest an output of the job.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # The toolchain of every job.
+  TOOLCHAIN: "1.100.1"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          components: rustfmt, clippy
+      # The certificates of the tests are made with the `openssl` command.
+      - run: sudo apt-get update -q && sudo apt-get install -y -q openssl
+      - run: tests/scripts/check.sh
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+      # The advisory database of RustSec, against Cargo.lock.
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit --deny warnings
+
+  build:
+    # Each architecture on a runner of that architecture.
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+      - run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          # The linker of a musl target: the gcc of the host with the specs
+          # of musl.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: homie-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/homie
+
+  image:
+    needs: [check, audit, build]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    # What the run published.
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: homie-*
+          path: dist/linux
+      # dist/linux/<arch>/homie is what deploy/image/Dockerfile copies.
+      - run: for arch in amd64 arm64; do mv "dist/linux/homie-$arch" "dist/linux/$arch"; done
+
+      - name: The tag is the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "the tag is $GITHUB_REF_NAME, the version of Cargo.toml is $version"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_ENV"
+
+      - name: Log in to the registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: docker login ghcr.io -u "${{ github.actor }}" --password-stdin <<<"$GH_TOKEN"
+
+      # The image of the architecture of the runner is built and run before
+      # anything is pushed: the binary has to start, and what it prints of
+      # the CRD is the CRD of the commit.
+      - name: The image runs
+        run: |
+          docker build --platform linux/amd64 --tag homie:check --file deploy/image/Dockerfile .
+          docker run --rm homie:check crd | diff - deploy/manifests/crd.json
+
+      - name: Build and push
+        id: push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [ -n "${{ env.version }}" ]; then
+            # A release: its version, and `latest`.
+            suffix=${{ env.version }}
+            tags=(--tag "$image:$suffix" --tag "$image:latest")
+          else
+            suffix=edge
+            tags=(--tag "$image:$suffix")
+          fi
+          docker buildx create --name ci --use
+          docker buildx build --platform linux/amd64,linux/arm64 "${tags[@]}" --push \
+            --file deploy/image/Dockerfile --metadata-file metadata.json .
+          digest=$(jq -r '."containerimage.digest"' metadata.json)
+          {
+            echo "image=$image:$suffix"
+            echo "digest=$digest"
+          } >>"$GITHUB_OUTPUT"
+          # The digest, in the summary of the run.
+          {
+            echo "## $image:$suffix"
+            echo '```'
+            docker buildx imagetools inspect "$image:$suffix"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"

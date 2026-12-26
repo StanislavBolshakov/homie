@@ -1,0 +1,51 @@
+# The other half: the configuration, the secrets and the Exposures, as two
+# Kustomizations, each after the one before. The repository around this
+# file:
+#
+#   homie/
+#     kustomization.yaml      resources: [configmap.yaml, secrets]
+#     configmap.yaml          the ConfigMap `homie`:
+#                             deploy/examples/configmap.example.yaml with
+#                             the values of the site
+#     secrets/                the Secrets of homie.yaml, encrypted with SOPS
+#   exposures/
+#     kustomization.yaml      the Exposures, by namespace
+#     git/…                   one Exposure per Service
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: homie-site
+  namespace: flux-system
+spec:
+  interval: 10m
+  retryInterval: 1m
+  prune: true
+  timeout: 2m
+  sourceRef:
+    # The repository of the site itself: the GitRepository that Flux was
+    # installed with.
+    kind: GitRepository
+    name: flux-system
+  path: ./homie
+  dependsOn:
+    - name: homie
+---
+# The Exposures.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: exposures
+  namespace: flux-system
+spec:
+  interval: 10m
+  retryInterval: 1m
+  prune: true
+  timeout: 2m
+  # The objects are sent, not waited for: the status is written by HOMIE.
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./exposures
+  dependsOn:
+    - name: homie-site

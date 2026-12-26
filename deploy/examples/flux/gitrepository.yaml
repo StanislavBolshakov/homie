@@ -1,0 +1,18 @@
+# The repository of HOMIE, as Flux reads it. The example is three files:
+#
+#   gitrepository.yaml   the repository of HOMIE, at a release
+#   homie.yaml           what Flux applies of it
+#   site.yaml            the configuration, the secrets and the Exposures
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: homie
+  namespace: flux-system
+spec:
+  # The tag of a release, `vX.Y.Z`; the image of the same release is in
+  # homie.yaml.
+  ref:
+    tag: v0.1.1
+  interval: 10m
+  timeout: 1m
+  url: https://example.com/homie/homie.git
