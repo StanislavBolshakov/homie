@@ -1,9 +1,13 @@
 use kube::Resource;
 use serde_json::json;
 
-use crate::api::{Exposure, ExposureSpec, Publication, ServiceRef, SpecHostname};
+use crate::api::{
+    Exposure, ExposureSpec, Protocol, Publication, ServiceRef, SpecHostname, SpecRoute,
+};
 use crate::model::{Hostname, Scope};
-use crate::planner::conflicts::{claimed_by_neighbours, publication, seniority};
+use crate::planner::conflicts::{
+    PortOwner, claimed_by_neighbours, claimed_tcp_port, publication, publishes_tcp_port, seniority,
+};
 
 const HOST: &str = "git.example.com";
 
@@ -35,6 +39,7 @@ fn exposure(
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: hostnames(internal),
             external: hostnames(external),
         },
@@ -190,4 +195,86 @@ fn an_exposure_ending_still_claims_its_names() {
         claimed(&[HOST], Scope::Internal, &coming, &[&leaving]),
         vec![HOST]
     );
+}
+
+/// The Exposure with a TCP route on each port given, in place of its one
+/// Service. The routes are named after their port.
+fn tcp(exposure: &mut Exposure, ports: &[i32]) {
+    exposure.spec.service_ref = None;
+    exposure.spec.routes = Some(
+        ports
+            .iter()
+            .map(|port| SpecRoute {
+                name: format!("tcp-{port}"),
+                protocol: Protocol::Tcp,
+                port: *port,
+                service_ref: ServiceRef {
+                    name: "forgejo-ssh".to_owned(),
+                    port: 22,
+                },
+            })
+            .collect(),
+    );
+}
+
+#[test]
+fn the_older_exposure_keeps_the_tcp_port() {
+    let mut older = exposure("git", "other", None, &[HOST], &[]);
+    tcp(&mut older, &[22]);
+    let mut younger = exposure("git", "git", Some("2026-02-01T00:00:00Z"), &[HOST], &[]);
+    tcp(&mut younger, &[22, 2222]);
+    let known = [&older, &younger];
+
+    assert_eq!(
+        claimed_tcp_port(22, &seniority(&younger), &known),
+        Some(PortOwner {
+            namespace: "git".to_owned(),
+            name: "other".to_owned(),
+            route: "tcp-22".to_owned(),
+        })
+    );
+    assert_eq!(
+        claimed_tcp_port(2222, &seniority(&younger), &known),
+        None,
+        "nobody older is on 2222"
+    );
+    // The older one is told about nobody: the port is its own.
+    assert_eq!(claimed_tcp_port(22, &seniority(&older), &known), None);
+    // Of several older ones, the oldest is named: one without a time is
+    // older than one of January 2025.
+    let mut dated = exposure("git", "first", Some("2025-01-01T00:00:00Z"), &[HOST], &[]);
+    tcp(&mut dated, &[22]);
+    let oldest = claimed_tcp_port(22, &seniority(&younger), &[&dated, &older, &younger])
+        .map(|owner| owner.name);
+    assert_eq!(oldest, Some("other".to_owned()));
+    let mut dated_younger = exposure("git", "second", Some("2026-01-01T00:00:00Z"), &[HOST], &[]);
+    tcp(&mut dated_younger, &[22]);
+    let oldest = claimed_tcp_port(
+        22,
+        &seniority(&younger),
+        &[&dated, &dated_younger, &younger],
+    )
+    .map(|owner| owner.name);
+    assert_eq!(oldest, Some("first".to_owned()));
+}
+
+#[test]
+fn a_tcp_port_counts_inside_only() {
+    let mut inside = exposure("git", "other", None, &[HOST], &[]);
+    tcp(&mut inside, &[22]);
+    assert!(publishes_tcp_port(&inside, 22));
+    assert!(!publishes_tcp_port(&inside, 23));
+    // The publication turned off: the port is nobody's.
+    let mut off = inside.clone();
+    off.spec.internal.enabled = false;
+    assert!(!publishes_tcp_port(&off, 22));
+    // Published outside only: no route is made for it, so no port is taken.
+    let mut outside = exposure("git", "other", None, &[], &[HOST]);
+    tcp(&mut outside, &[22]);
+    assert!(!publishes_tcp_port(&outside, 22));
+    // An Exposure of the shorthand has no TCP route.
+    assert!(!publishes_tcp_port(
+        &exposure("git", "git", None, &[HOST], &[]),
+        22
+    ));
 }

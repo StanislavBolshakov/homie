@@ -11,7 +11,10 @@
   at any address, inside the site or on the Internet, and nothing checks
   that anything answers there
   ([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md)). Inside only:
-  an external publication is refused with an address.
+  an external publication is refused with an address. With `spec.routes` it
+  can offer a Service of the namespace on a TCP entry point as well
+  ([ADR 0008](../adr/0008-an-exposure-may-list-several-routes.md)): on
+  every port the site lists in `routes.tcp`, and that list is the limit.
 - **HOMIE trusts three things:** the API server, through the in-cluster
   configuration; the DNS server, through TSIG; the router, through TLS and
   its credentials.
@@ -31,10 +34,13 @@ One cluster role, bound to the service account of `homie-system`:
 | `exposures.homie.twistedminds.ru` | list, watch, patch (the finalizer) |
 | `exposures.homie.twistedminds.ru/status` | patch |
 | `ingressroutes.traefik.io` | get, list, watch, create, patch (a server-side apply), delete. The API server authorizes an apply that creates the object as `create` |
+| `ingressroutetcps.traefik.io` | get, list, watch, create, patch (a server-side apply), delete. The same, for the TCP routes of `spec.routes` |
 | `services` | get, list, watch |
+| `endpointslices.discovery.k8s.io` | get, list. The active check reads the endpoints of the Service behind a TCP route |
 | `events.events.k8s.io` | create, patch. Written in the namespace of the Exposure |
 
-Nothing else. In particular no Secret, no Pod, no exec, no other CRD.
+Nothing else. In particular no Secret, no Pod, no exec, and no CRD but
+its own and the two kinds of Traefik.
 [`deploy/manifests/rbac.yaml`](../../deploy/manifests/rbac.yaml) is this
 table, and a test compares the two.
 
@@ -60,7 +66,7 @@ The site restricts the DNS server and the router at the firewall to the
 address of the HOMIE node. No NetworkPolicy is committed: the one of the
 site allows egress from the pod of HOMIE to the API server, the DNS server,
 the router and, when the check is on, the address of the entry point on the
-port of the check only.
+port of the check, and on the port of every TCP route of `spec.routes`.
 
 ## 5. Rights on the router
 
@@ -95,8 +101,8 @@ its documented price.
 | Dimension | Limit |
 |---|---|
 | DNS zones | those in `coredns.zones` and under the router record list |
-| Entry points | exactly two, one per publication, and they must differ |
-| Objects | routes named after an Exposure, and only with the label of HOMIE |
+| Entry points | two for HTTPS, one per publication, and they must differ; and those of `routes.tcp`, one per TCP port |
+| Objects | route objects named after an Exposure, one per publication or one per route of `spec.routes`, and only with the label of HOMIE |
 | DNS records | only those carrying the marker of the cluster |
 | ACME records | never |
 
@@ -120,7 +126,8 @@ its documented price.
   or a wrong firewall rule are outside what HOMIE can see.
 - **A missing public DNS record protects nothing.**
 - **Foreign routes with a regexp or a wildcard rule** are not recognized as
-  conflicts.
+  conflicts. Nor is a route of HTTP bound to a TCP entry point: only TCP
+  routes are compared there.
 - **Why a route does not answer.** The active check tells the stage and the
   cause, not what the ingress thinks of the object. And it proves one request
   to `/`: not every path of a Service, not every client. [06](06-readiness.md)

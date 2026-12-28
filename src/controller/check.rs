@@ -1,5 +1,6 @@
 //! Step 6a: the active check of a publication whose route was applied.
 
+use std::future::Future;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
@@ -36,7 +37,39 @@ pub async fn internal(
     hostnames: &[Hostname],
     generation: i64,
 ) -> Checked {
-    let Some(prober) = ctx.prober.as_ref() else {
+    let key = CheckKey::new(namespace, name, uid, Scope::Internal);
+    let vip = ctx.config.internal_vip;
+    run(ctx, key, generation, hostnames, |hostname| {
+        let prober = ctx.prober.as_ref().expect("run asks only with a prober");
+        https(prober, vip, hostname)
+    })
+    .await
+}
+
+/// The hostname resolved, and the route answered over TLS: the way the route
+/// of `spec.serviceRef` is asked. The hostname is taken by value: the future
+/// owns it, and asks for it.
+async fn https(prober: &Prober, expected: Ipv4Addr, hostname: Hostname) -> Report {
+    prober.check(&hostname, expected).await
+}
+
+/// The check of one key: every hostname is asked through `ask`, in order,
+/// until one fails, when the schedule allows it. `ask` takes the hostname by
+/// value, so that its future owns it. Nothing is asked with no active check
+/// configured, and nothing before the schedule allows it: the last answer
+/// stands.
+pub async fn run<F, Fut>(
+    ctx: &Context,
+    key: CheckKey,
+    generation: i64,
+    hostnames: &[Hostname],
+    ask: F,
+) -> Checked
+where
+    F: Fn(Hostname) -> Fut,
+    Fut: Future<Output = Report>,
+{
+    if ctx.prober.is_none() {
         return Checked {
             state: PartState::ready(
                 reason::APPLIED,
@@ -44,7 +77,7 @@ pub async fn internal(
             ),
             due: NEVER,
         };
-    };
+    }
     if hostnames.is_empty() {
         return Checked {
             state: PartState::failed(reason::FAILED, "the publication names no hostname"),
@@ -52,7 +85,6 @@ pub async fn internal(
         };
     }
     let timing = ctx.schedule();
-    let key = CheckKey::new(namespace, name, uid, Scope::Internal);
     let last = ctx.last_check(&key);
     let now = Instant::now();
     let wait = schedule::next(last.as_ref(), now, generation, &timing);
@@ -62,13 +94,9 @@ pub async fn internal(
             due: wait,
         };
     }
-    let (report, hostname) = first_failure(prober, hostnames, ctx.config.internal_vip).await;
+    let (report, hostname) = first_failure(hostnames, ask).await;
     let ready = report.ready();
-    let reason_code = if ready {
-        reason::SERVED
-    } else {
-        report.reason()
-    };
+    let reason_code = report.reason();
     let message = format!("{}: {}", hostname.as_str(), report.message());
     let failures = schedule::failures(last.as_ref(), generation, ready);
     let at = Instant::now();
@@ -100,14 +128,14 @@ fn from_last(last: &LastCheck) -> PartState {
 }
 
 /// Asks every hostname until one fails: its answer is the one reported.
-async fn first_failure<'a>(
-    prober: &Prober,
-    hostnames: &'a [Hostname],
-    expected: Ipv4Addr,
-) -> (Report, &'a Hostname) {
+async fn first_failure<F, Fut>(hostnames: &[Hostname], ask: F) -> (Report, &Hostname)
+where
+    F: Fn(Hostname) -> Fut,
+    Fut: Future<Output = Report>,
+{
     let mut answered = None;
     for hostname in hostnames {
-        let report = prober.check(hostname, expected).await;
+        let report = ask(hostname.clone()).await;
         if !report.ready() {
             return (report, hostname);
         }

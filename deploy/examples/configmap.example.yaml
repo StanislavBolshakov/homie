@@ -23,6 +23,10 @@ data:
       tls:
         internal: { resolver: internal-ca }
         external: { resolver: letsencrypt }
+      tcp:                         # absent or empty: no route over TCP
+        internal:                  # one entry point of Traefik per port
+          - { port: 22, entryPoint: ssh }
+        external: []
 
     dns:                           # the records, in every DNS provider
       ttlSeconds: 300              # of the A records and of the TXT markers
@@ -47,7 +51,7 @@ data:
       port: 443                    # the port of the entry points
       caFiles: [/secrets/internal-ca/ca.crt]
       insecureTLS: false           # off. On: every certificate of the entry point is accepted
-      timeouts: { dns: 5, tcp: 5, tls: 10, http: 10 }
+      timeouts: { dns: 5, tcp: 5, tls: 10, http: 10, endpoints: 5 }
       schedule: { interval: 300, minInterval: 30, backoff: 5, maxBackoff: 120 }
 
     log:

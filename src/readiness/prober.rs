@@ -2,7 +2,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustls::ClientConfig;
 
@@ -62,6 +62,42 @@ impl Prober {
             result,
             certificate_verified: self.certificate_verified,
         }
+    }
+
+    /// Checks one hostname for a TCP route: does it resolve to `expected`,
+    /// and does the entry point accept a connection on `port`? What is behind
+    /// the route is not looked at here: the caller reads the endpoints. Says
+    /// how long it took, whether it stopped or not.
+    pub async fn connect(
+        &self,
+        hostname: &Hostname,
+        expected: Ipv4Addr,
+        port: u16,
+    ) -> (Duration, Result<(), Failure>) {
+        let start = Instant::now();
+        let reached = self.reach(hostname, expected, port).await;
+        (start.elapsed(), reached)
+    }
+
+    /// The bound of a stage.
+    pub fn timeout(&self, stage: Stage) -> Duration {
+        self.timeouts.get(stage)
+    }
+
+    async fn reach(
+        &self,
+        hostname: &Hostname,
+        expected: Ipv4Addr,
+        port: u16,
+    ) -> Result<(), Failure> {
+        let timeouts = &self.timeouts;
+        dns::resolve(self.resolver, hostname, expected, timeouts.get(Stage::Dns))
+            .await
+            .map_err(Failure::Dns)?;
+        tcp::connect(expected, port, timeouts.get(Stage::Tcp))
+            .await
+            .map_err(Failure::Tcp)?;
+        Ok(())
     }
 
     async fn run(&self, hostname: &Hostname, expected: Ipv4Addr) -> Result<ProbeOutcome, Failure> {

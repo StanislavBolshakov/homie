@@ -128,7 +128,8 @@ fn names(text: &str) -> Vec<&str> {
 /// A name is of no site when it is under `example.com`, or one of the names
 /// the platform itself has; a file; a version; or something read aloud that
 /// is dotted all the same: a field of an object (`spec.ports`), a CEL
-/// expression (`self.spec.internal`), a key of the configuration
+/// expression (`self.spec.internal`), a variable of one and a field of the
+/// object after it (`a.port`), a key of the configuration
 /// (`coredns.tsig.secretFile`).
 fn is_no_site(name: &str) -> bool {
     const PLATFORM: [&str; 7] = [
@@ -159,6 +160,11 @@ fn is_no_site(name: &str) -> bool {
     ];
     let first = name.split('.').next().unwrap_or_default();
     if READ_ALOUD.contains(&first) {
+        return true;
+    }
+    // A variable of a rule of CEL is a letter, and a letter alone is the
+    // label of no name of a site.
+    if first.len() == 1 && first.chars().all(|c| c.is_ascii_lowercase()) {
         return true;
     }
     // `0.1.0`, `v1.37.4-k3s1`, `3.12-alpine`, and `vX.Y.Z`, the tag of a
@@ -208,6 +214,7 @@ fn the_scanner_knows_what_a_site_looks_like() {
     assert!(is_no_site("v1.37.4-k3s1"));
     assert!(is_no_site("3.12-alpine"));
     assert!(is_no_site("self.spec.internal.enabled"));
+    assert!(is_no_site("a.port"));
     assert!(is_no_site("coredns.tsig.secretFile"));
     assert!(is_no_site("home.example.com.db"));
     assert!(!is_no_site("git.lab.someone.test"));

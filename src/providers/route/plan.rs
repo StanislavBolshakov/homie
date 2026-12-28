@@ -6,6 +6,7 @@
 
 use serde_json::Value;
 
+use crate::model::Owner;
 use crate::renderer::{ANNOTATION_OWNER, LABEL_MANAGED_BY, LABEL_SCOPE, MANAGED_BY};
 
 /// What the reconciliation of one route comes to.
@@ -17,7 +18,8 @@ pub enum Change {
     Update,
     /// An object of HOMIE with everything HOMIE writes. Nothing is sent.
     InSync,
-    /// An object of that name that is not ours. It is not touched.
+    /// An object of that name that is not this Exposure's: somebody else's,
+    /// or the route of another Exposure. It is not touched.
     Foreign,
 }
 
@@ -26,7 +28,7 @@ pub fn plan(desired: &Value, observed: Option<&Value>) -> Change {
     let Some(observed) = observed else {
         return Change::Create;
     };
-    if !is_ours(observed) {
+    if !is_ours(observed) || names_another_owner(desired, observed) {
         return Change::Foreign;
     }
     if mismatch(desired, observed).is_some() {
@@ -43,6 +45,45 @@ pub fn is_ours(object: &Value) -> bool {
         .and_then(|labels| labels.get(LABEL_MANAGED_BY))
         .and_then(Value::as_str)
         == Some(MANAGED_BY)
+}
+
+/// Whether an object of HOMIE was made for `owner`: it carries the label,
+/// and its annotation names the same Exposure. The UID may differ: it tells
+/// a re-creation of the Exposure, and what its predecessor made is adopted.
+/// An object with no annotation is adopted too.
+pub fn owned_by(object: &Value, owner: &Owner) -> bool {
+    is_ours(object)
+        && entry(object, "/metadata/annotations", ANNOTATION_OWNER)
+            .and_then(Value::as_str)
+            .is_none_or(|identity| owner.owns(identity))
+}
+
+/// Whether the live object, which is HOMIE's, names in its annotation an
+/// Exposure other than the one the rendered object is for. Only an annotation
+/// on both sides tells: without one there is nobody else it could name.
+fn names_another_owner(desired: &Value, observed: &Value) -> bool {
+    let mine = owner_annotation(desired);
+    let theirs = owner_annotation(observed);
+    match (mine, theirs) {
+        (Some(mine), Some(theirs)) => !same_owner(mine, theirs),
+        _ => false,
+    }
+}
+
+fn owner_annotation(object: &Value) -> Option<&str> {
+    entry(object, "/metadata/annotations", ANNOTATION_OWNER).and_then(Value::as_str)
+}
+
+/// Whether two identities name the same Exposure: the same cluster, namespace
+/// and name, and a UID on both sides.
+fn same_owner(mine: &str, theirs: &str) -> bool {
+    match (mine.rsplit_once('/'), theirs.rsplit_once('/')) {
+        (Some((owner, mine)), Some((other, theirs))) => {
+            let uid = |uid: &str| !uid.is_empty() && !uid.chars().any(char::is_whitespace);
+            owner == other && uid(mine) && uid(theirs)
+        }
+        _ => false,
+    }
 }
 
 /// The first thing HOMIE writes whose value differs in the live object.

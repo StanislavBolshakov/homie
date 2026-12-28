@@ -2,8 +2,10 @@ use kube::Resource;
 use kube::core::DynamicObject;
 use serde_json::{Value, json};
 
-use crate::api::{Exposure, ExposureSpec, Publication, ServiceRef, SpecHostname};
-use crate::config::EntryPoints;
+use crate::api::{
+    Exposure, ExposureSpec, Protocol, Publication, ServiceRef, SpecHostname, SpecRoute,
+};
+use crate::config::{EntryPoints, Renderer, RoutesConfig, TcpConfig, TcpPort};
 use crate::controller::triggers::Affected;
 use crate::renderer::{ANNOTATION_OWNER, LABEL_MANAGED_BY, LABEL_SCOPE, MANAGED_BY};
 
@@ -38,6 +40,7 @@ fn exposure(name: &str, internal: &[&str], external: &[&str]) -> Exposure {
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: publication(internal),
             external: publication(external),
         },
@@ -202,5 +205,119 @@ fn an_exposure_that_names_an_address_is_triggered_like_any_other() {
             namespace: "git".to_owned(),
             name: "prx".to_owned()
         }]
+    );
+}
+
+/// The site: TCP on 22 through `ssh`, and on 2222 through `other`.
+fn site() -> RoutesConfig {
+    RoutesConfig {
+        renderer: Renderer::Traefik,
+        entry_points: entry_points(),
+        tls: Default::default(),
+        tcp: TcpConfig {
+            internal: vec![
+                TcpPort {
+                    port: 22,
+                    entry_point: "ssh".to_owned(),
+                },
+                TcpPort {
+                    port: 2222,
+                    entry_point: "other".to_owned(),
+                },
+            ],
+            external: Vec::new(),
+        },
+    }
+}
+
+/// The Exposure with a TCP route on each port given, in place of its one
+/// Service.
+fn tcp(exposure: &mut Exposure, ports: &[i32]) {
+    exposure.spec.service_ref = None;
+    exposure.spec.routes = Some(
+        ports
+            .iter()
+            .map(|port| SpecRoute {
+                name: format!("tcp-{port}"),
+                protocol: Protocol::Tcp,
+                port: *port,
+                service_ref: ServiceRef {
+                    name: "forgejo-ssh".to_owned(),
+                    port: 22,
+                },
+            })
+            .collect(),
+    );
+}
+
+/// An `IngressRouteTCP`. With an identity, it is one of HOMIE's, made for
+/// that Exposure.
+fn tcp_route(entry_points: Option<Vec<&str>>, identity: Option<&str>) -> Value {
+    let mut route = json!({
+        "apiVersion": "traefik.io/v1alpha1",
+        "kind": "IngressRouteTCP",
+        "metadata": { "name": "x", "namespace": "tools" },
+        "spec": { "routes": [{ "match": "HostSNI(`*`)" }] },
+    });
+    if let Some(entry_points) = entry_points {
+        route["spec"]["entryPoints"] = json!(entry_points);
+    }
+    if let Some(identity) = identity {
+        route["metadata"]["labels"] =
+            json!({ LABEL_MANAGED_BY: MANAGED_BY, LABEL_SCOPE: "internal" });
+        route["metadata"]["annotations"] = json!({ ANNOTATION_OWNER: identity });
+    }
+    route
+}
+
+fn tcp_affected(route: Value, exposures: &[&Exposure]) -> Vec<Affected> {
+    crate::controller::triggers::tcp_affected(&object(route), "home-1", &site(), exposures)
+        .expect("a route reads as JSON")
+}
+
+#[test]
+fn a_tcp_route_of_homie_triggers_its_exposure() {
+    let route = tcp_route(Some(vec!["ssh"]), Some("home-1/git/git/uid-1"));
+    assert_eq!(tcp_affected(route, &[]), vec![git()]);
+}
+
+#[test]
+fn a_foreign_tcp_route_triggers_the_exposures_on_the_port_its_entry_point_serves() {
+    let mut git = exposure("git", &[HOST], &[]);
+    tcp(&mut git, &[22]);
+    let mut ci = exposure("ci", &[HOST], &[]);
+    tcp(&mut ci, &[2222]);
+    let web = exposure("web", &[HOST], &[]);
+    let known = [&git, &ci, &web];
+    let named = |name: &str| Affected {
+        namespace: "git".to_owned(),
+        name: name.to_owned(),
+    };
+
+    assert_eq!(
+        tcp_affected(tcp_route(Some(vec!["ssh"]), None), &known),
+        vec![named("git")]
+    );
+    assert_eq!(
+        tcp_affected(tcp_route(Some(vec!["other"]), None), &known),
+        vec![named("ci")]
+    );
+    assert_eq!(
+        tcp_affected(tcp_route(Some(vec!["ssh", "other"]), None), &known),
+        vec![named("git"), named("ci")]
+    );
+    // An HTTPS entry point serves no TCP port, and nobody wakes.
+    assert!(tcp_affected(tcp_route(Some(vec!["private"]), None), &known).is_empty());
+    // Without entry points the route binds all of them.
+    assert_eq!(
+        tcp_affected(tcp_route(None, None), &known),
+        vec![named("git"), named("ci")]
+    );
+    // Only a publication inside takes a port.
+    let mut outside = exposure("out", &[], &[HOST]);
+    tcp(&mut outside, &[22]);
+    assert_eq!(
+        tcp_affected(tcp_route(Some(vec!["ssh"]), None), &[&outside, &web]),
+        vec![]
     );
 }

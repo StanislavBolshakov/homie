@@ -1,10 +1,10 @@
 //! The controller: the loop that reconciles Exposures, and the caches it reads.
 //!
 //! The controller watches the Exposures and feeds its own store. The routes
-//! are watched twice: once for the triggers, once for the cache that the
-//! conflict check reads. The Services are watched for the cache alone. The
-//! live route of a publication is never read from a cache: it is read from
-//! the API server, one `GET` per pass.
+//! are watched twice, once for the triggers and once for the cache that the
+//! conflict check reads, and so are the TCP routes. The Services are watched
+//! for the cache alone. The live route of a publication is never read from a
+//! cache: it is read from the API server, one `GET` per pass.
 
 pub mod check;
 pub mod context;
@@ -12,6 +12,8 @@ mod deletion;
 pub mod dns;
 pub mod events;
 pub mod finalizer;
+pub mod multi;
+pub mod multi_check;
 pub mod reconcile;
 pub mod routes;
 pub mod service;
@@ -125,6 +127,7 @@ async fn drive(
     shutdown: impl Future<Output = ()> + Send + Sync + 'static,
 ) -> Result<(), RunError> {
     let routes = route::kube::api_resource();
+    let tcp_routes = route::kube::tcp_api_resource();
     let prober = match &config.readiness {
         Some(readiness) => {
             Some(Prober::new(readiness, traefik::UNROUTED).map_err(RunError::Readiness)?)
@@ -148,20 +151,25 @@ async fn drive(
     // end with the runtime.
     crate::observability::start(client.clone(), exposures.clone(), &dns, endpoints).await?;
     let route_writer = Writer::<DynamicObject>::new(routes.clone());
+    let tcp_route_writer = Writer::<DynamicObject>::new(tcp_routes.clone());
     let service_writer = Writer::<Service>::new(());
     let ctx = Arc::new(Context::new(
         config,
         client.clone(),
         routes.clone(),
+        tcp_routes.clone(),
         exposures,
         route_writer.as_reader(),
+        tcp_route_writer.as_reader(),
         service_writer.as_reader(),
         prober,
         dns,
         emitter,
     ));
     let mapper = Arc::clone(&ctx);
+    let tcp_mapper = Arc::clone(&ctx);
     let routes_api = Api::<DynamicObject>::all_with(client.clone(), &routes);
+    let tcp_routes_api = Api::<DynamicObject>::all_with(client.clone(), &tcp_routes);
     // The signal ends the caches, and the controller after what it has in
     // flight. A watch never ends by itself (shutdown.rs).
     let (tell, listen) = tokio::sync::watch::channel(false);
@@ -185,26 +193,27 @@ async fn drive(
             move |route| {
                 let known = mapper.exposures.state();
                 let exposures = known.iter().map(Arc::as_ref).collect::<Vec<_>>();
-                match triggers::affected(
+                woken(triggers::affected(
                     &route,
                     &mapper.config.cluster_id,
                     &mapper.config.routes.entry_points,
                     &exposures,
-                ) {
-                    Ok(affected) => affected
-                        .into_iter()
-                        .map(|affected| {
-                            ObjectRef::<Exposure>::new(&affected.name).within(&affected.namespace)
-                        })
-                        .collect::<Vec<_>>(),
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            "a changed route does not read as JSON: no Exposure is woken for it"
-                        );
-                        Vec::new()
-                    }
-                }
+                ))
+            },
+        )
+        .watches_with(
+            tcp_routes_api.clone(),
+            tcp_routes.clone(),
+            watcher::Config::default(),
+            move |route| {
+                let known = tcp_mapper.exposures.state();
+                let exposures = known.iter().map(Arc::as_ref).collect::<Vec<_>>();
+                woken(triggers::tcp_affected(
+                    &route,
+                    &tcp_mapper.config.cluster_id,
+                    &tcp_mapper.config.routes,
+                    &exposures,
+                ))
             },
         )
         .with_config(ControllerConfig::default().concurrency(concurrency))
@@ -214,6 +223,10 @@ async fn drive(
     let route_cache = reflector(
         route_writer,
         watcher::watcher(routes_api, watcher::Config::default()),
+    );
+    let tcp_route_cache = reflector(
+        tcp_route_writer,
+        watcher::watcher(tcp_routes_api, watcher::Config::default()),
     );
     let service_cache = reflector(
         service_writer,
@@ -235,12 +248,32 @@ async fn drive(
         other => other.map(|_| ()).map_err(|error| error.to_string()),
     });
     let caches = route_cache.map(|step| step.map(|_| ()).map_err(|error| error.to_string()));
+    let tcp_caches =
+        tcp_route_cache.map(|step| step.map(|_| ()).map_err(|error| error.to_string()));
     let services = service_cache.map(|step| step.map(|_| ()).map_err(|error| error.to_string()));
     shutdown::until_the_end(
         passed,
-        futures::stream::select(caches, services),
+        futures::stream::select(caches, futures::stream::select(tcp_caches, services)),
         caches_stops,
     )
     .await;
     Ok(())
+}
+
+/// The Exposures a changed route wakes. A route that does not read as JSON
+/// wakes none, and says so.
+fn woken(affected: Result<Vec<triggers::Affected>, serde_json::Error>) -> Vec<ObjectRef<Exposure>> {
+    match affected {
+        Ok(affected) => affected
+            .into_iter()
+            .map(|affected| ObjectRef::<Exposure>::new(&affected.name).within(&affected.namespace))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "a changed route does not read as JSON: no Exposure is woken for it"
+            );
+            Vec::new()
+        }
+    }
 }

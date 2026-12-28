@@ -6,7 +6,7 @@
 //!   port: 443
 //!   caFiles: [/secrets/internal-ca/ca.crt]
 //!   insecureTLS: false            # off. On: every certificate of the entry point is accepted
-//!   timeouts: { dns: 5, tcp: 5, tls: 10, http: 10 }
+//!   timeouts: { dns: 5, tcp: 5, tls: 10, http: 10, endpoints: 5 }
 //!   schedule: { interval: 300, minInterval: 30, backoff: 5, maxBackoff: 120 }
 //! ```
 
@@ -19,13 +19,17 @@ use thiserror::Error;
 
 use crate::readiness::Stage;
 
+/// The port of the HTTPS entry points when no check asks for it.
+pub const DEFAULT_PORT: u16 = 443;
+
 /// The `readiness` section. Absent: no active check.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadinessConfig {
     /// The DNS server the hostnames are resolved against: the one the clients use.
     pub resolver: SocketAddr,
-    /// The port of the entry points.
+    /// The port of the HTTPS entry points, and the one an HTTPS route of
+    /// `spec.routes` names.
     #[serde(default = "default_port")]
     pub port: u16,
     /// More CAs to trust, on top of the system store. For a private CA.
@@ -44,7 +48,7 @@ pub struct ReadinessConfig {
 }
 
 fn default_port() -> u16 {
-    443
+    DEFAULT_PORT
 }
 
 /// The bound of every stage, in seconds.
@@ -59,6 +63,8 @@ pub struct Timeouts {
     pub tls: u64,
     /// The HTTP request and its answer.
     pub http: u64,
+    /// The read of the endpoints of a TCP route.
+    pub endpoints: u64,
 }
 
 impl Default for Timeouts {
@@ -68,6 +74,7 @@ impl Default for Timeouts {
             tcp: 5,
             tls: 10,
             http: 10,
+            endpoints: 5,
         }
     }
 }
@@ -80,6 +87,7 @@ impl Timeouts {
             Stage::Tcp => self.tcp,
             Stage::Tls => self.tls,
             Stage::Http => self.http,
+            Stage::Endpoints => self.endpoints,
         })
     }
 }
@@ -172,6 +180,7 @@ impl ReadinessConfig {
             ("tcp", self.timeouts.tcp),
             ("tls", self.timeouts.tls),
             ("http", self.timeouts.http),
+            ("endpoints", self.timeouts.endpoints),
         ];
         if let Some((name, _)) = timeouts.iter().find(|(_, seconds)| *seconds == 0) {
             return Err(ReadinessError::ZeroTimeout(name));

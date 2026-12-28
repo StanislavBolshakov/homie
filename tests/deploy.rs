@@ -17,10 +17,11 @@ use serde_json::{Value, json};
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// What goes to a cluster, or is copied into what goes to a cluster: every
 /// file, and nothing else is committed under `deploy/`.
-const COMMITTED: [&str; 13] = [
+const COMMITTED: [&str; 14] = [
     "deploy/examples/configmap.example.yaml",
     "deploy/examples/exposure-address.yaml",
     "deploy/examples/exposure-addresses.yaml",
+    "deploy/examples/exposure-routes.yaml",
     "deploy/examples/exposure.yaml",
     "deploy/examples/flux/gitrepository.yaml",
     "deploy/examples/flux/homie.yaml",
@@ -123,15 +124,21 @@ fn the_rights_are_exactly_the_ones_listed() {
                 &["list", "watch", "patch"]
             ),
             rule(&["homie.twistedminds.ru"], "exposures/status", &["patch"]),
-            // The routes: server-side apply is a patch, and the API server
-            // authorizes the apply that creates the object as a `create`. The
-            // live object is read by a `get`.
+            // The routes, HTTPS and TCP: server-side apply is a patch, and
+            // the API server authorizes the apply that creates the object as
+            // a `create`. The live object is read by a `get`.
             rule(
                 &["traefik.io"],
                 "ingressroutes",
                 &["get", "list", "watch", "create", "patch", "delete"]
             ),
+            rule(
+                &["traefik.io"],
+                "ingressroutetcps",
+                &["get", "list", "watch", "create", "patch", "delete"]
+            ),
             rule(&[""], "services", &["get", "list", "watch"]),
+            rule(&["discovery.k8s.io"], "endpointslices", &["get", "list"]),
             rule(&["events.k8s.io"], "events", &["create", "patch"]),
         ])
     );
@@ -260,6 +267,51 @@ fn the_example_of_several_addresses_is_a_well_formed_object() {
         model.publications[0].hostnames[0].as_str(),
         "node.home.example.com"
     );
+}
+
+#[test]
+fn the_example_of_several_routes_is_a_well_formed_object() {
+    let mut exposure: Exposure =
+        serde_saphyr::from_str(&read("deploy/examples/exposure-routes.yaml"))
+            .expect("the example is an Exposure");
+    assert_eq!(exposure.namespace().as_deref(), Some("git"));
+    exposure.meta_mut().uid = Some("uid-of-the-example".to_owned());
+    let model = to_model(&exposure, "home-1").expect("the example is a model");
+    // Each route behind its own Service: the shorthand names none.
+    assert!(model.target.service().is_none());
+    let routes = model.target.routes();
+    assert_eq!(routes.len(), 2);
+    assert_eq!(routes[1].name, "ssh");
+    assert_eq!(model.publications.len(), 1);
+    assert_eq!(
+        model.publications[0].hostnames[0].as_str(),
+        "git.home.example.com"
+    );
+    // The two examples agree: the example configuration names an entry
+    // point for the port of every route of the example Exposure.
+    let manifest = yaml(&read("deploy/examples/configmap.example.yaml"));
+    let config: Config = serde_saphyr::from_str(
+        manifest["data"]["config.yaml"]
+            .as_str()
+            .expect("the configuration is there"),
+    )
+    .expect("the example parses");
+    for route in routes {
+        assert!(
+            config
+                .routes
+                .entry_point(
+                    homie::model::Scope::Internal,
+                    route.protocol,
+                    route.port,
+                    config.https_port(),
+                )
+                .is_some(),
+            "the example configuration has no entry point for port {} of the route {}",
+            route.port,
+            route.name
+        );
+    }
 }
 
 /// The Flux example and the deployment name the release of the version of

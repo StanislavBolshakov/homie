@@ -5,7 +5,7 @@
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
-use crate::model::Scope;
+use crate::model::{Protocol, Scope};
 
 /// Which renderer produces the routes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -23,11 +23,14 @@ pub struct RoutesConfig {
     /// The renderer. Absent: `traefik`.
     #[serde(default)]
     pub renderer: Renderer,
-    /// One entry point per publication. They must differ.
+    /// One HTTPS entry point per publication. They must differ.
     pub entry_points: EntryPoints,
     /// TLS per publication. An absent part is plain HTTP.
     #[serde(default)]
     pub tls: TlsConfig,
+    /// The TCP ports per publication. Absent: no port serves TCP.
+    #[serde(default)]
+    pub tcp: TcpConfig,
 }
 
 /// The entry points a publication binds to.
@@ -48,6 +51,39 @@ impl EntryPoints {
             Scope::External => &self.external,
         }
     }
+}
+
+/// The TCP ports of the publications.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct TcpConfig {
+    /// The TCP ports of the internal publication.
+    #[serde(default)]
+    pub internal: Vec<TcpPort>,
+    /// The TCP ports of the external publication.
+    #[serde(default)]
+    pub external: Vec<TcpPort>,
+}
+
+impl TcpConfig {
+    /// The TCP ports of a publication.
+    pub fn get(&self, scope: Scope) -> &[TcpPort] {
+        match scope {
+            Scope::Internal => &self.internal,
+            Scope::External => &self.external,
+        }
+    }
+}
+
+/// A port a publication serves over TCP: the entry point that listens on it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TcpPort {
+    /// The port, on the address the names resolve to.
+    pub port: u16,
+    /// The entry point that listens on the port. It passes the connection
+    /// through: it terminates no TLS.
+    pub entry_point: String,
 }
 
 /// TLS per publication.
@@ -161,6 +197,19 @@ where
     }
 }
 
+/// Whether an entry point can have this name.
+fn check_entry_point(name: &str) -> Result<(), RoutesError> {
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if valid {
+        Ok(())
+    } else {
+        Err(RoutesError::InvalidEntryPoint(name.to_owned()))
+    }
+}
+
 /// Why the `routes` section contradicts itself.
 #[derive(Debug, Error)]
 pub enum RoutesError {
@@ -181,6 +230,21 @@ pub enum RoutesError {
     /// `default` was written with `false`.
     #[error("routes.tls: `default` accepts only true; remove the part for plain HTTP")]
     DefaultMustBeTrue,
+    /// Port 0 is no port.
+    #[error("routes.tcp: port 0 is no port")]
+    ZeroTcpPort,
+    /// A port serves one entry point.
+    #[error("routes.tcp: port {0} is listed twice for one publication")]
+    TcpPortTwice(u16),
+    /// An entry point listens on one port.
+    #[error("routes.tcp: the entry point {0:?} is listed twice")]
+    TcpEntryPointTwice(String),
+    /// An HTTPS entry point terminates TLS: it passes nothing through.
+    #[error("routes.tcp: the entry point {0:?} is the HTTPS entry point of a publication")]
+    TcpOnHttpsEntryPoint(String),
+    /// The port where the HTTPS entry points listen.
+    #[error("routes.tcp: port {0} is the port of the HTTPS entry points")]
+    HttpsPort(u16),
 }
 
 impl RoutesConfig {
@@ -189,13 +253,8 @@ impl RoutesConfig {
     /// checked here.
     pub fn validate(&self) -> Result<(), RoutesError> {
         let entry_points = [&self.entry_points.internal, &self.entry_points.external];
-        if let Some(invalid) = entry_points.iter().find(|e| {
-            e.is_empty()
-                || !e
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        }) {
-            return Err(RoutesError::InvalidEntryPoint((*invalid).clone()));
+        for entry_point in &entry_points {
+            check_entry_point(entry_point)?;
         }
         if self.entry_points.internal == self.entry_points.external {
             return Err(RoutesError::EqualEntryPoints(
@@ -213,6 +272,68 @@ impl RoutesConfig {
                 _ => {}
             }
         }
+        self.validate_tcp(&entry_points)
+    }
+
+    /// The TCP ports: a port once, an entry point once, and never one of the
+    /// HTTPS entry points.
+    fn validate_tcp(&self, https: &[&String; 2]) -> Result<(), RoutesError> {
+        let mut ports = Vec::new();
+        let mut names = Vec::new();
+        for scope in [Scope::Internal, Scope::External] {
+            for entry in self.tcp.get(scope) {
+                if entry.port == 0 {
+                    return Err(RoutesError::ZeroTcpPort);
+                }
+                let name = &entry.entry_point;
+                check_entry_point(name)?;
+                if ports.contains(&(scope, entry.port)) {
+                    return Err(RoutesError::TcpPortTwice(entry.port));
+                }
+                if names.contains(name) {
+                    return Err(RoutesError::TcpEntryPointTwice(name.clone()));
+                }
+                if https.contains(&name) {
+                    return Err(RoutesError::TcpOnHttpsEntryPoint(name.clone()));
+                }
+                ports.push((scope, entry.port));
+                names.push(name.clone());
+            }
+        }
         Ok(())
+    }
+
+    /// The entry point a route of `protocol` listens on for `scope`, on the
+    /// port the clients connect to. An HTTPS route listens where the HTTPS
+    /// entry points do, on `https_port`; a TCP route where its port is listed.
+    /// `None`: no entry point serves that port, and the route cannot be made.
+    pub fn entry_point(
+        &self,
+        scope: Scope,
+        protocol: Protocol,
+        port: u16,
+        https_port: u16,
+    ) -> Option<&str> {
+        match protocol {
+            Protocol::Https => (port == https_port).then(|| self.entry_points.get(scope)),
+            Protocol::Tcp => Some(
+                self.tcp
+                    .get(scope)
+                    .iter()
+                    .find(|entry| entry.port == port)?
+                    .entry_point
+                    .as_str(),
+            ),
+        }
+    }
+
+    /// The TCP ports of `scope` that `entry_point` listens on.
+    pub fn tcp_ports(&self, scope: Scope, entry_point: &str) -> Vec<u16> {
+        self.tcp
+            .get(scope)
+            .iter()
+            .filter(|entry| entry.entry_point == entry_point)
+            .map(|entry| entry.port)
+            .collect()
     }
 }

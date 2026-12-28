@@ -11,12 +11,22 @@ use serde_json::Value;
 
 use super::plan;
 use super::reconcile::Removed;
+use crate::model::Owner;
 use crate::providers::ProviderError;
 use crate::providers::from_kube;
 use crate::renderer::traefik;
 
-/// The routes as the API server knows them: `ingressroutes.traefik.io`.
+/// The HTTPS routes as the API server knows them: `ingressroutes.traefik.io`.
 pub fn api_resource() -> ApiResource {
+    from_gvk(traefik::KIND, traefik::PLURAL)
+}
+
+/// The TCP routes as the API server knows them: `ingressroutetcps.traefik.io`.
+pub fn tcp_api_resource() -> ApiResource {
+    from_gvk(traefik::TCP_KIND, traefik::TCP_PLURAL)
+}
+
+fn from_gvk(kind: &str, plural: &str) -> ApiResource {
     let (group, version) = traefik::API_VERSION
         .split_once('/')
         .expect("api version is group/version");
@@ -24,9 +34,9 @@ pub fn api_resource() -> ApiResource {
         &GroupVersionKind {
             group: group.to_owned(),
             version: version.to_owned(),
-            kind: traefik::KIND.to_owned(),
+            kind: kind.to_owned(),
         },
-        traefik::PLURAL,
+        plural,
     )
 }
 
@@ -75,24 +85,28 @@ pub async fn get(
     }
 }
 
-/// Deletes the object by name, only when it carries the label of HOMIE. An
-/// object of that name that is not ours is an error: it is left alone. Says
-/// whether there was one to delete. The delete names the object that was
-/// read: a route that went away while it was read is as good as removed, and
-/// one that changed is read again by the next pass.
+/// Deletes the object by name, only when it is the owner's: it carries the
+/// label of HOMIE, and its annotation names the same Exposure. An object of
+/// that name that is somebody else's, HOMIE's or not, is an error: it is left
+/// alone. Says whether there was one to delete. The delete names the object
+/// that was read: a route that went away while it was read is as good as
+/// removed, and one that changed is read again by the next pass.
 pub async fn delete_if_ours(
     client: &Client,
     resource: &ApiResource,
     namespace: &str,
     name: &str,
+    owner: &Owner,
 ) -> Result<Removed, ProviderError> {
     let Some(live) = get(client, resource, namespace, name).await? else {
         return Ok(Removed::Absent);
     };
-    if !plan::is_ours(&live) {
+    if !plan::owned_by(&live, owner) {
         return Err(ProviderError::permanent(
             "ObjectNameConflict",
-            format!("the route {namespace}/{name} was not made by homie: it is left alone"),
+            format!(
+                "the route {namespace}/{name} was not made for this Exposure: it is left alone"
+            ),
         ));
     }
     let api = Api::<DynamicObject>::namespaced_with(client.clone(), namespace, resource);

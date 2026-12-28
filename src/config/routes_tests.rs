@@ -29,6 +29,7 @@ fn example() -> RoutesConfig {
             internal: Some(TlsMode::secret_name("wildcard-home-example-com")),
             external: Some(TlsMode::resolver("letsencrypt")),
         },
+        tcp: Default::default(),
     }
 }
 

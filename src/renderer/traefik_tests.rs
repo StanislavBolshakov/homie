@@ -41,6 +41,7 @@ fn routes(tls: TlsConfig) -> RoutesConfig {
             external: "public".to_owned(),
         },
         tls,
+        tcp: Default::default(),
     }
 }
 

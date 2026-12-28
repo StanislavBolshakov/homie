@@ -1,7 +1,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::model::{
-    ExposureModel, Hostname, Owner, Publication, Scope, Service, ServiceError, Target,
+    ExposureModel, Hostname, Owner, Protocol, Publication, Route, Scope, Service, ServiceError,
+    Target,
 };
 
 fn owner() -> Owner {
@@ -170,4 +171,60 @@ fn scope_has_fixed_names() {
     assert_eq!(Scope::External.as_str(), "external");
     assert_eq!(Scope::Internal.to_string(), "internal");
     assert_ne!(Scope::Internal, Scope::External);
+}
+
+#[test]
+fn an_identity_names_the_exposure_or_somebody_else() {
+    let owner = owner();
+    assert!(owner.owns("home-1/git/git/uid-1"));
+    assert!(
+        owner.owns("home-1/git/git/uid-0"),
+        "the predecessor is the same Exposure"
+    );
+    for other in [
+        "home-2/git/git/uid-1",
+        "home-1/tools/git/uid-1",
+        "home-1/git/other/uid-1",
+        "home-1/git/git/",
+        "home-1/git/git/uid 1",
+        "home-1/git/git/uid-1/extra",
+        "",
+        "git",
+    ] {
+        assert!(!owner.owns(other), "{other:?}");
+    }
+    // The annotation of a route object is an identity, not a marker: a
+    // marker has the prefix, and only a marker is claimed through `claims`.
+    assert!(!owner.claims("home-1/git/git/uid-1"));
+    assert!(owner.claims("homie/owner=home-1/git/git/uid-1"));
+}
+
+#[test]
+fn routes_are_a_target_with_a_service_each() {
+    let vip = Ipv4Addr::new(192, 0, 2, 10);
+    let web = Route {
+        name: "web".to_owned(),
+        protocol: Protocol::Https,
+        port: 443,
+        service: Service::new("forgejo", 3000).unwrap(),
+    };
+    let ssh = Route {
+        name: "ssh".to_owned(),
+        protocol: Protocol::Tcp,
+        port: 22,
+        service: Service::new("forgejo-ssh", 22).unwrap(),
+    };
+    let target = Target::Routes(vec![web.clone(), ssh.clone()]);
+    assert_eq!(target.routes(), [web.clone(), ssh.clone()]);
+    // Not the one Service of the shorthand.
+    assert!(target.service().is_none());
+    // The names resolve to the VIP, as for a Service.
+    assert_eq!(target.addresses(vip), [IpAddr::V4(vip)]);
+    let shorthand = Target::Service(Service::new("forgejo", 3000).unwrap());
+    assert!(shorthand.routes().is_empty());
+    assert_eq!(
+        (Protocol::Https.as_str(), Protocol::Tcp.as_str()),
+        ("HTTPS", "TCP")
+    );
+    assert_eq!(Protocol::Tcp.to_string(), "TCP");
 }

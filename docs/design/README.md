@@ -21,4 +21,5 @@ written and what is not: the column "Today" of the components in
 | [ADR 0005](../adr/0005-an-exposure-may-name-an-address.md) | An Exposure may name an address instead of a Service: records only, `A` or `AAAA`, no route and no check; `serviceRef` becomes optional |
 | [ADR 0006](../adr/0006-the-crypto-provider-is-aws-lc-rs.md) | The crypto provider is `aws-lc-rs`: the key exchange of the check begins with the post-quantum group `X25519MLKEM768`; `ring` is not in the graph |
 | [ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md) | An Exposure may name several addresses: a record for each, of both families; `spec.address` stays, and the three target fields are exclusive |
+| [ADR 0008](../adr/0008-an-exposure-may-list-several-routes.md) | An Exposure may list several routes, HTTPS and TCP, each behind its own Service: one object per route, the entry point by protocol and port from the site, a TCP port claimed as a hostname is, the records of the Exposure written once, and a check per route |
 

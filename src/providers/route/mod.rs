@@ -6,7 +6,7 @@
 //! - `rules` reads the hostnames a rule claims.
 //! - `conflicts` finds the hostnames a route of someone else answers.
 //! - `kube` sends: server-side apply, read, delete.
-//! - `reconcile` does the three for one publication.
+//! - `reconcile` does the three for one route.
 
 pub mod conflicts;
 pub mod kube;
@@ -24,4 +24,4 @@ mod plan_tests;
 mod rules_tests;
 
 pub use plan::Change;
-pub use reconcile::{Removed, reconcile, remove};
+pub use reconcile::{Removed, reconcile, reconcile_route, remove, remove_named};

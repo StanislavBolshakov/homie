@@ -52,6 +52,7 @@ pub fn with_target(address: Option<&str>, internal: &[&str], external: &[&str]) 
             port: 3000,
         }),
         address: address.map(SpecAddress::new),
+        routes: None,
         addresses: None,
         internal: publication(internal),
         external: publication(external),
@@ -64,6 +65,7 @@ pub fn with_addresses(addresses: &[&str], internal: &[&str], external: &[&str]) 
     the_exposure(ExposureSpec {
         service_ref: None,
         address: None,
+        routes: None,
         addresses: Some(list(addresses)),
         internal: publication(internal),
         external: publication(external),

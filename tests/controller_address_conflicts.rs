@@ -251,11 +251,11 @@ async fn a_spec_that_names_both_a_service_and_an_address_or_neither_is_refused()
     for (address, said) in [
         (
             None,
-            "the spec is not valid: none of spec.serviceRef, spec.address and spec.addresses is set: exactly one of them is",
+            "the spec is not valid: none of spec.serviceRef, spec.address, spec.addresses and spec.routes is set: exactly one of them is",
         ),
         (
             Some(V4),
-            "the spec is not valid: more than one of spec.serviceRef, spec.address and spec.addresses is set: exactly one of them is",
+            "the spec is not valid: more than one of spec.serviceRef, spec.address, spec.addresses and spec.routes is set: exactly one of them is",
         ),
     ] {
         let rig = Rig::start(true, false, None).await;

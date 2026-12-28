@@ -169,7 +169,8 @@ async fn a_route_that_is_not_ours_is_left_alone_and_the_deletion_goes_on() {
             (
                 "Warning".to_owned(),
                 reason::OBJECT_NAME_CONFLICT.to_owned(),
-                "the route git/git-internal was not made by homie: it is left alone".to_owned()
+                "the route git/git-internal was not made for this Exposure: it is left alone"
+                    .to_owned()
             ),
         ]
     );

@@ -11,7 +11,9 @@ means, and the example with Flux. The design is in
   1.37 alone. The CRD carries CEL validation rules, on by default since
   Kubernetes 1.25.
 - **Traefik** with its `traefik.io` CRDs and two entry points, one per
-  publication.
+  publication. A route over TCP needs an entry point of its own for its
+  port: Traefik declares it, `routes.tcp` lists it, and HOMIE declares
+  nothing.
 - **A certificate HOMIE can verify** on the internal entry point, for the
   active check. A site without one can turn `readiness.insecureTLS` on, with
   what that costs ([06, section 5](design/06-readiness.md)). The check
@@ -63,7 +65,7 @@ are whole seconds.
 | Key | Default | Meaning |
 |---|---|---|
 | `clusterId` | required | The first part of the owner identity, in every marker. One value per cluster. No `/`, at most 63 characters |
-| `internalVip` | required | The target of the internal records of an Exposure that names a Service, and the address the active check connects to. A unicast address: `0.0.0.0`, a multicast address and the broadcast address are refused at the start |
+| `internalVip` | required | The target of the internal records of an Exposure that names a Service or several routes, and the address the active check connects to. A unicast address: `0.0.0.0`, a multicast address and the broadcast address are refused at the start |
 | `driftIntervalSeconds` | `600` | Every Exposure is reconciled again after this: what changed in CoreDNS or on the router is put right, and counted in `homie_drift_detections_total`. A route is watched, and what changed there is put right at once |
 | `concurrency` | `4` | How many Exposures reconcile at once |
 
@@ -74,6 +76,10 @@ are whole seconds.
 | `renderer` | `traefik` | The only renderer |
 | `entryPoints.internal`, `entryPoints.external` | required | The entry points of Traefik, one per publication. They must differ |
 | `tls.internal`, `tls.external` | absent: plain HTTP | One key: `secretName` (a Secret of the namespace), `resolver` (a certificate resolver of Traefik) or `default: true` |
+| `tcp.internal`, `tcp.external` | `[]` | The ports the publications serve over TCP, for the routes of `spec.routes` with `protocol: TCP`: a list of `{ port, entryPoint }`. A TCP entry point listens on one port, so a port and an entry point are each listed once per publication, and neither of them is one of the two above. The port of `readiness` is no TCP port: the HTTPS entry points have it |
+
+A route over TCP passes through as it is: no TLS is terminated, nothing is
+rewritten. The site filters who reaches the port; HOMIE writes no firewall.
 
 ### `dns`
 
@@ -155,10 +161,10 @@ condition reflects the object alone.
 | Key | Default | Meaning |
 |---|---|---|
 | `resolver` | required | The DNS server the clients use: the check asks it for the hostname |
-| `port` | `443` | The port of the entry points |
+| `port` | `443` | The port of the entry points. An HTTPS route of `spec.routes` has to be on it |
 | `caFiles` | `[]` | More CAs to trust, on top of the system store |
 | `insecureTLS` | `false` | On: the certificate of the entry point is not verified. This check only |
-| `timeouts` | `dns` 5, `tcp` 5, `tls` 10, `http` 10 | A bound per stage |
+| `timeouts` | `dns` 5, `tcp` 5, `tls` 10, `http` 10, `endpoints` 5 | A bound per stage; `endpoints` bounds the read of the endpoints of a TCP route |
 | `schedule` | `interval` 300, `minInterval` 30, `backoff` 5, `maxBackoff` 120 | `interval` between two checks of a route that answers; `backoff`, up to `maxBackoff`, for one that does not; never sooner than `minInterval` |
 
 Stages, reasons and limits: [06](design/06-readiness.md). The check

@@ -31,6 +31,7 @@ fn routes() -> RoutesConfig {
             internal: Some(TlsMode::resolver("internal-ca")),
             external: None,
         },
+        tcp: Default::default(),
     }
 }
 
@@ -44,6 +45,7 @@ fn model() -> homie::model::ExposureModel {
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: Publication {
                 enabled: true,
                 hostnames: HOSTS

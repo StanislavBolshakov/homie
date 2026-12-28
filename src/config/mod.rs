@@ -34,11 +34,16 @@ mod readiness_tests;
 #[cfg(test)]
 mod routes_tests;
 
+#[cfg(test)]
+mod tcp_tests;
+
 pub use app::{Config, ConfigError, MAX_CLUSTER_ID};
 pub use coredns::{CoreDnsConfig, CoreDnsError, TsigConfig, Zone};
 pub use dns::{DnsConfig, DnsError};
 pub use load::LoadError;
 pub use log::{Format, Level, LogConfig};
 pub use mikrotik::{MikroTikConfig, MikroTikError};
-pub use readiness::{ReadinessConfig, ReadinessError, Schedule, Timeouts};
-pub use routes::{EntryPoints, Renderer, RoutesConfig, RoutesError, TlsConfig, TlsMode};
+pub use readiness::{DEFAULT_PORT, ReadinessConfig, ReadinessError, Schedule, Timeouts};
+pub use routes::{
+    EntryPoints, Renderer, RoutesConfig, RoutesError, TcpConfig, TcpPort, TlsConfig, TlsMode,
+};

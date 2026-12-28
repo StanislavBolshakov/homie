@@ -3,7 +3,8 @@ use kube::Resource;
 
 use crate::api::conditions::{self, PartState, Parts, reason};
 use crate::api::{
-    Exposure, ExposureSpec, ExposureStatus, Publication, PublishedName, ServiceRef, SpecHostname,
+    Exposure, ExposureSpec, ExposureStatus, Protocol, Publication, PublishedName, RouteStatus,
+    ServiceRef, SpecHostname,
 };
 
 fn time(text: &str) -> Time {
@@ -277,9 +278,16 @@ fn the_columns_of_every_state_of_a_part() {
     let column_of = |part: PartState| {
         let mut parts = Parts::nothing_requested();
         parts.internal_route = part;
-        conditions::status(1, &parts, Vec::new(), None, time("2026-01-01T00:00:00Z"))
-            .internal
-            .unwrap_or_default()
+        conditions::status(
+            1,
+            &parts,
+            Vec::new(),
+            Vec::new(),
+            None,
+            time("2026-01-01T00:00:00Z"),
+        )
+        .internal
+        .unwrap_or_default()
     };
     assert_eq!(column_of(PartState::Disabled), "Disabled");
     assert_eq!(column_of(PartState::off("no provider")), "Disabled");
@@ -304,7 +312,14 @@ fn the_columns_of_every_state_of_a_part() {
 fn the_columns_say_whether_a_publication_is_enabled() {
     let mut parts = Parts::nothing_requested();
     parts.internal_route = served();
-    let status = conditions::status(7, &parts, Vec::new(), None, time("2026-01-01T00:00:00Z"));
+    let status = conditions::status(
+        7,
+        &parts,
+        Vec::new(),
+        Vec::new(),
+        None,
+        time("2026-01-01T00:00:00Z"),
+    );
     assert_eq!(status.observed_generation, Some(7));
     assert_eq!(status.internal.as_deref(), Some("Enabled"));
     assert_eq!(status.external.as_deref(), Some("Disabled"));
@@ -322,6 +337,7 @@ fn what_the_pass_found_is_what_the_status_publishes() {
         internal: None,
         external: None,
         published: vec![name.clone()],
+        routes: Vec::new(),
         conditions: Vec::new(),
     };
     // The pass says the records are there.
@@ -329,6 +345,7 @@ fn what_the_pass_found_is_what_the_status_publishes() {
         7,
         &Parts::nothing_requested(),
         vec![name.clone()],
+        Vec::new(),
         Some(&previous),
         time("2026-01-01T00:00:00Z"),
     );
@@ -338,6 +355,7 @@ fn what_the_pass_found_is_what_the_status_publishes() {
     let status = conditions::status(
         8,
         &Parts::nothing_requested(),
+        Vec::new(),
         Vec::new(),
         Some(&previous),
         time("2026-01-01T00:00:00Z"),
@@ -349,7 +367,7 @@ fn what_the_pass_found_is_what_the_status_publishes() {
 fn a_status_round_trips_through_json_as_it_was_written() {
     // What the controller writes with the status patch is what it reads
     // back: a status compared with the one of the pass before must say
-    // `unchanged` for the same content.
+    // `unchanged` for the same content. The lines of the routes too.
     let mut parts = Parts::nothing_requested();
     parts.internal_route = served();
     parts.coredns = PartState::NotApplicable("under no zone".to_owned());
@@ -360,6 +378,7 @@ fn a_status_round_trips_through_json_as_it_was_written() {
             scope: "Internal".to_owned(),
             hostname: "git.example.com".to_owned(),
         }],
+        vec![route_status("ssh", Protocol::Tcp, 22, true, "Connected")],
         None,
         time("2026-01-01T00:00:00Z"),
     );
@@ -371,15 +390,41 @@ fn a_status_round_trips_through_json_as_it_was_written() {
     assert!(conditions::unchanged(&written, Some(&read)));
 }
 
+/// The line of one route in the status, as the controller writes it.
+pub(crate) fn route_status(
+    name: &str,
+    protocol: Protocol,
+    port: i32,
+    ready: bool,
+    reason_code: &str,
+) -> RouteStatus {
+    RouteStatus {
+        name: name.to_owned(),
+        protocol,
+        port,
+        ready,
+        reason: reason_code.to_owned(),
+        message: "what was found".to_owned(),
+    }
+}
+
 #[test]
 fn unchanged_tells_whether_a_patch_is_needed() {
     let parts = Parts::nothing_requested();
-    let status = conditions::status(1, &parts, Vec::new(), None, time("2026-01-01T00:00:00Z"));
+    let status = conditions::status(
+        1,
+        &parts,
+        Vec::new(),
+        Vec::new(),
+        None,
+        time("2026-01-01T00:00:00Z"),
+    );
     assert!(!conditions::unchanged(&status, None));
     assert!(conditions::unchanged(&status, Some(&status)));
     let next = conditions::status(
         2,
         &parts,
+        Vec::new(),
         Vec::new(),
         Some(&status),
         time("2026-01-01T00:00:00Z"),
@@ -421,6 +466,7 @@ fn a_new_object_has_no_status_and_no_condition() {
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: Publication {
                 enabled: true,
                 hostnames: vec![SpecHostname::new("git.example.com")],
@@ -437,6 +483,7 @@ fn a_new_object_has_no_status_and_no_condition() {
     let status = conditions::status(
         1,
         &parts,
+        Vec::new(),
         Vec::new(),
         exposure.status.as_ref(),
         time("2026-01-01T00:00:00Z"),

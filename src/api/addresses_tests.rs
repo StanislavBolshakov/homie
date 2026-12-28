@@ -45,6 +45,7 @@ fn spec(
                 .map(|address| SpecAddress::new(*address))
                 .collect()
         }),
+        routes: None,
         internal: publication(true),
         external: publication(external),
     }

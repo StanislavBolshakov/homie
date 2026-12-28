@@ -289,21 +289,31 @@ pub async fn timed<T>(
 }
 
 /// What HOMIE manages, from what the controller knows: a route per
-/// publication that is on, and a record per published internal name, in
-/// every DNS provider that is configured.
+/// publication that is on, one per route of `spec.routes` for the internal
+/// publication, and a record per published internal name, in every DNS
+/// provider that is configured.
 pub fn counted(store: &Store<Exposure>, providers: &[Provider]) -> Vec<(Kind, Provider, u64)> {
     let mut routes = 0;
     let mut records = 0;
     for exposure in store.state() {
         // An Exposure that names an address makes no route: its
         // publications write records alone.
-        let routed = exposure.spec.service_ref.is_some();
-        if routed && exposure.spec.internal.enabled {
-            routes += 1;
-        }
-        if routed && exposure.spec.external.enabled {
-            routes += 1;
-        }
+        let listed = exposure
+            .spec
+            .routes
+            .as_ref()
+            .map_or(0, |routes| routes.len() as u64);
+        let objects = |scope_on: bool| {
+            if listed > 0 {
+                u64::from(scope_on) * listed
+            } else if exposure.spec.service_ref.is_some() {
+                u64::from(scope_on)
+            } else {
+                0
+            }
+        };
+        routes += objects(exposure.spec.internal.enabled);
+        routes += objects(exposure.spec.external.enabled);
         records += exposure.status.as_ref().map_or(0, |status| {
             status
                 .published

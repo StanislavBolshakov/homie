@@ -105,3 +105,21 @@ fn outcomes_have_fixed_reasons() {
     assert_eq!(ProbeOutcome::Unrouted.reason(), "Unrouted");
     assert_eq!(ProbeOutcome::UnexpectedStatus(503).reason(), "HttpStatus");
 }
+
+#[test]
+fn a_connected_tcp_route_is_served_and_says_what_it_found() {
+    let connected = ProbeOutcome::Connected { port: 22, ready: 1 };
+    assert_eq!(connected.reason(), "Connected");
+    assert_eq!(
+        connected.to_string(),
+        "the entry point accepts a connection on port 22, and 1 endpoint of the Service is ready"
+    );
+    assert_eq!(
+        ProbeOutcome::Connected {
+            port: 2222,
+            ready: 2
+        }
+        .to_string(),
+        "the entry point accepts a connection on port 2222, and 2 endpoints of the Service are ready"
+    );
+}

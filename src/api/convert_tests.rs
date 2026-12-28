@@ -27,6 +27,7 @@ fn exposure(internal: Publication, external: Publication) -> Exposure {
         }),
         address: None,
         addresses: None,
+        routes: None,
         internal,
         external,
     };

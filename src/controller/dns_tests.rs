@@ -435,6 +435,7 @@ fn the_names_of_a_deletion_come_from_the_spec_and_the_status() {
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: Publication {
                 enabled: true,
                 hostnames: vec![SpecHostname::new("git.home.example.com")],

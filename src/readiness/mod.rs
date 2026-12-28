@@ -6,7 +6,9 @@
 //!    to the expected address.
 //! 2. **TCP.** The entry point accepts a connection.
 //! 3. **TLS.** The handshake succeeds against the trusted CAs, for this
-//!    hostname.
+//!    hostname. For a TCP route there is no TLS: the stage is replaced by
+//!    the read of the endpoints of its Service, which must have one that is
+//!    ready ([`endpoints`]).
 //! 4. **HTTP.** Something answers. The answer the ingress gives when no
 //!    route matched is recognised and refused.
 //!
@@ -19,6 +21,7 @@ use std::time::Duration;
 
 pub mod backoff;
 pub mod dns;
+pub mod endpoints;
 pub mod http;
 pub mod insecure;
 pub mod schedule;
@@ -30,6 +33,9 @@ mod prober;
 
 #[cfg(test)]
 mod backoff_tests;
+
+#[cfg(test)]
+mod endpoints_tests;
 
 #[cfg(test)]
 mod prober_tests;
@@ -61,6 +67,9 @@ pub enum Stage {
     Tls,
     /// Something answers over HTTP.
     Http,
+    /// The Service behind a TCP route has an endpoint that is ready. It
+    /// stands in for TLS and HTTP, which a TCP route has neither.
+    Endpoints,
 }
 
 impl Stage {
@@ -71,11 +80,13 @@ impl Stage {
             Self::Tcp => "tcp",
             Self::Tls => "tls",
             Self::Http => "http",
+            Self::Endpoints => "endpoints",
         }
     }
 }
 
 use dns::DnsFailure;
+use endpoints::EndpointFailure;
 use http::HttpFailure;
 use tcp::TcpFailure;
 use tls::TlsFailure;
@@ -95,6 +106,9 @@ pub enum Failure {
     /// Nothing answered, or the answer could not be read.
     #[error("http: {0}")]
     Http(#[source] HttpFailure),
+    /// The Service behind a TCP route has no endpoint that is ready.
+    #[error("endpoints: {0}")]
+    Endpoints(#[source] EndpointFailure),
 }
 
 impl Failure {
@@ -105,6 +119,7 @@ impl Failure {
             Self::Tcp(_) => Stage::Tcp,
             Self::Tls(_) => Stage::Tls,
             Self::Http(_) => Stage::Http,
+            Self::Endpoints(_) => Stage::Endpoints,
         }
     }
 
@@ -134,6 +149,12 @@ impl Failure {
                 HttpFailure::Timeout => "HttpTimeout",
                 HttpFailure::Protocol(_) => "HttpFailed",
             },
+            Self::Endpoints(source) => match source {
+                EndpointFailure::NotReady { .. } | EndpointFailure::None { .. } => {
+                    "NoReadyEndpoints"
+                }
+                EndpointFailure::Unavailable { .. } => "EndpointsUnavailable",
+            },
         }
     }
 }
@@ -146,14 +167,29 @@ pub struct Report {
     /// What the last stage found, or the failure that stopped the check.
     pub result: Result<ProbeOutcome, Failure>,
     /// Whether the certificate of the entry point was verified on the way.
-    /// `false` with `readiness.insecureTLS`.
+    /// `false` with `readiness.insecureTLS`. `true` for a TCP route, which
+    /// has no certificate.
     pub certificate_verified: bool,
 }
 
 impl Report {
-    /// Whether the route is served.
+    /// The report of a check that looked at no certificate: one of a TCP
+    /// route.
+    pub fn plain(elapsed: Duration, result: Result<ProbeOutcome, Failure>) -> Self {
+        Self {
+            elapsed,
+            result,
+            certificate_verified: true,
+        }
+    }
+
+    /// Whether the route is served: a Service answered over HTTPS, or the
+    /// entry point of a TCP route took the connection and a backend is ready.
     pub fn ready(&self) -> bool {
-        matches!(self.result, Ok(ProbeOutcome::Served { .. }))
+        matches!(
+            self.result,
+            Ok(ProbeOutcome::Served { .. } | ProbeOutcome::Connected { .. })
+        )
     }
 
     /// The reason for the condition. A fixed set, for tooling.

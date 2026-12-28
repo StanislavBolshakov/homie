@@ -16,6 +16,7 @@ fn context(client: kube::Client, cached: Option<k8s_openapi::api::core::v1::Serv
     )
     .expect("the configuration parses");
     let resource = route::kube::api_resource();
+    let tcp_resource = route::kube::tcp_api_resource();
     let mut services = Writer::new(());
     if let Some(service) = cached
         && let Ok(service) =
@@ -27,8 +28,10 @@ fn context(client: kube::Client, cached: Option<k8s_openapi::api::core::v1::Serv
         config,
         client,
         resource.clone(),
+        tcp_resource.clone(),
         Writer::<Exposure>::new(()).as_reader(),
         Writer::<kube::core::DynamicObject>::new(resource).as_reader(),
+        Writer::<kube::core::DynamicObject>::new(tcp_resource).as_reader(),
         services.as_reader(),
         None,
         Vec::new(),
@@ -54,6 +57,7 @@ fn service() -> crate::model::Service {
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: Publication {
                 enabled: true,
                 hostnames: vec![SpecHostname::new("git.example.com")],

@@ -18,6 +18,9 @@ use crate::api::Exposure;
 use crate::model::{ExposureModel, Scope};
 
 #[cfg(test)]
+mod tcp_tests;
+
+#[cfg(test)]
 mod traefik_tests;
 
 /// The longest name of a Kubernetes object.

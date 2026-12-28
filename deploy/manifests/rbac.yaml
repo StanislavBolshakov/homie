@@ -1,6 +1,6 @@
 # What the controller may do, and nothing else. No Secret, no Pod, no exec,
 # no other CRD. Cluster-wide: the routes of Traefik live in the namespace
-# of their Exposure.
+# of their Exposure, and so do the endpoints the active check reads.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -21,9 +21,17 @@ rules:
   - apiGroups: ["traefik.io"]
     resources: ["ingressroutes"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  - apiGroups: ["traefik.io"]
+    resources: ["ingressroutetcps"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "list", "watch"]
+  # The endpoints of the Service behind a TCP route: the active check reads
+  # them, and writes nothing.
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
   - apiGroups: ["events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]

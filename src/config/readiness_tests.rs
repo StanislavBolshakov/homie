@@ -36,7 +36,8 @@ fn the_example_section_parses() {
             dns: 5,
             tcp: 5,
             tls: 10,
-            http: 10
+            http: 10,
+            endpoints: 5,
         }
     );
     assert_eq!(
@@ -84,11 +85,13 @@ fn timeouts_are_per_stage() {
         tcp: 2,
         tls: 3,
         http: 4,
+        endpoints: 5,
     };
     assert_eq!(timeouts.get(Stage::Dns), Duration::from_secs(1));
     assert_eq!(timeouts.get(Stage::Tcp), Duration::from_secs(2));
     assert_eq!(timeouts.get(Stage::Tls), Duration::from_secs(3));
     assert_eq!(timeouts.get(Stage::Http), Duration::from_secs(4));
+    assert_eq!(timeouts.get(Stage::Endpoints), Duration::from_secs(5));
     assert_eq!(Stage::Dns.as_str(), "dns");
 }
 
@@ -155,6 +158,21 @@ fn a_zero_timeout_is_refused() {
             .unwrap_err()
             .to_string(),
         ReadinessError::ZeroTimeout("tls").to_string()
+    );
+}
+
+#[test]
+fn a_zero_bound_on_the_endpoints_is_refused_too() {
+    // The read of the endpoints of a TCP route is a stage, bounded like the others.
+    assert_eq!(
+        parse(
+            "resolver: 192.0.2.53:53
+timeouts: { endpoints: 0 }"
+        )
+        .validate()
+        .unwrap_err()
+        .to_string(),
+        ReadinessError::ZeroTimeout("endpoints").to_string()
     );
 }
 

@@ -1,14 +1,17 @@
-//! Traefik `IngressRoute`: the domain model rendered for the CRD provider of
-//! Traefik. The only file that knows the types of Traefik.
+//! Traefik `IngressRoute` and `IngressRouteTCP`: the domain model rendered
+//! for the CRD provider of Traefik. The only file that knows the types of
+//! Traefik.
 //!
-//! One `IngressRoute` per publication, in the namespace of the Exposure. TLS
-//! names a Secret, a resolver or nothing: ACME stays with Traefik.
+//! One object per route and per publication, in the namespace of the
+//! Exposure. TLS names a Secret, a resolver or nothing: ACME stays with
+//! Traefik. A TCP route terminates no TLS: it takes every connection of its
+//! entry point, SNI or not.
 
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use serde::Serialize;
 
 use crate::config::{RoutesConfig, TlsMode};
-use crate::model::{ExposureModel, Hostname, Publication, Scope};
+use crate::model::{ExposureModel, Hostname, Publication, Route as Listed, Scope};
 use crate::renderer::{MAX_NAME_LEN, UnroutedAnswer, metadata};
 
 /// `traefik.io/v1alpha1`.
@@ -17,6 +20,15 @@ pub const API_VERSION: &str = "traefik.io/v1alpha1";
 pub const KIND: &str = "IngressRoute";
 /// `ingressroutes`.
 pub const PLURAL: &str = "ingressroutes";
+/// `IngressRouteTCP`.
+pub const TCP_KIND: &str = "IngressRouteTCP";
+/// `ingressroutetcps`.
+pub const TCP_PLURAL: &str = "ingressroutetcps";
+
+/// The rule of every TCP route: every connection, whatever name the client
+/// offers. There is no TLS, so there is no SNI to tell one connection from
+/// another, and a plain connection offers none.
+pub const TCP_MATCH: &str = "HostSNI(`*`)";
 
 /// What Traefik answers when no route matched, for every hostname and every
 /// path: the 404 of Go's `http.NotFoundHandler()`
@@ -110,24 +122,61 @@ impl RouteTLS {
     }
 }
 
-/// Renders the route of one publication.
+/// Renders the route of one publication: the one Service of the Exposure,
+/// on the entry point of the publication.
 pub fn render_route(
     model: &ExposureModel,
     publication: &Publication,
     routes: &RoutesConfig,
 ) -> IngressRoute {
-    let scope = publication.scope;
     // An Exposure that names an address has no route, and none is rendered.
     let service = model
         .target
         .service()
         .expect("a route is rendered for a Service");
+    https_route(
+        model,
+        publication,
+        service,
+        routes.entry_points.get(publication.scope),
+        routes.tls.get(publication.scope),
+        object_name(&model.owner.name, publication.scope),
+    )
+}
+
+/// Renders the HTTPS route of one route of `spec.routes`, on the entry point
+/// the site names for its port, with the TLS of the publication.
+pub fn render_https_route(
+    model: &ExposureModel,
+    route: &Listed,
+    publication: &Publication,
+    entry_point: &str,
+    routes: &RoutesConfig,
+) -> IngressRoute {
+    https_route(
+        model,
+        publication,
+        &route.service,
+        entry_point,
+        routes.tls.get(publication.scope),
+        route_object_name(&model.owner.name, &route.name, publication.scope),
+    )
+}
+
+fn https_route(
+    model: &ExposureModel,
+    publication: &Publication,
+    service: &crate::model::Service,
+    entry_point: &str,
+    tls: Option<&TlsMode>,
+    name: String,
+) -> IngressRoute {
     IngressRoute {
         api_version: API_VERSION,
         kind: KIND,
-        metadata: metadata(model, scope, object_name(&model.owner.name, scope)),
+        metadata: metadata(model, publication.scope, name),
         spec: IngressRouteSpec {
-            entry_points: vec![routes.entry_points.get(scope).to_owned()],
+            entry_points: vec![entry_point.to_owned()],
             routes: vec![Route {
                 kind: "Rule",
                 r#match: host_rule(&publication.hostnames),
@@ -137,7 +186,75 @@ pub fn render_route(
                     port: service.port,
                 }],
             }],
-            tls: RouteTLS::from_mode(routes.tls.get(scope)),
+            tls: RouteTLS::from_mode(tls),
+        },
+    }
+}
+
+/// An `IngressRouteTCP` as HOMIE writes it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressRouteTCP {
+    /// Always [`API_VERSION`].
+    pub api_version: &'static str,
+    /// Always [`TCP_KIND`].
+    pub kind: &'static str,
+    /// Name, namespace, labels, owner.
+    pub metadata: ObjectMeta,
+    /// What the route does.
+    pub spec: IngressRouteTCPSpec,
+}
+
+/// The `spec` of an `IngressRouteTCP`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressRouteTCPSpec {
+    /// Exactly one entry point: the one that listens on the port of the route.
+    pub entry_points: Vec<String>,
+    /// One rule, for every connection. No `tls`: the connection passes
+    /// through as it is.
+    pub routes: Vec<TcpRoute>,
+}
+
+/// One rule of a TCP route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpRoute {
+    /// Always `Rule`.
+    pub kind: &'static str,
+    /// Always [`TCP_MATCH`].
+    pub r#match: &'static str,
+    /// The Service behind the route.
+    pub services: Vec<Service>,
+}
+
+/// Renders the TCP route of one route of `spec.routes`, on the entry point
+/// the site names for its port.
+pub fn render_tcp(
+    model: &ExposureModel,
+    route: &Listed,
+    scope: Scope,
+    entry_point: &str,
+) -> IngressRouteTCP {
+    IngressRouteTCP {
+        api_version: API_VERSION,
+        kind: TCP_KIND,
+        metadata: metadata(
+            model,
+            scope,
+            route_object_name(&model.owner.name, &route.name, scope),
+        ),
+        spec: IngressRouteTCPSpec {
+            entry_points: vec![entry_point.to_owned()],
+            routes: vec![TcpRoute {
+                kind: "Rule",
+                r#match: TCP_MATCH,
+                services: vec![Service {
+                    kind: "Service",
+                    name: route.service.name.clone(),
+                    port: route.service.port,
+                }],
+            }],
         },
     }
 }
@@ -146,16 +263,27 @@ pub fn render_route(
 /// that would be too long keeps its head and gets a digest of the whole name,
 /// so two long names stay apart.
 pub fn object_name(exposure: &str, scope: Scope) -> String {
-    let suffix = name_suffix(scope);
-    let full = format!("{exposure}{suffix}");
+    suffixed(exposure, name_suffix(scope))
+}
+
+/// The name of the object of one route of `spec.routes`:
+/// `<name>-<route>-internal` or `<name>-<route>-external`. The route name is
+/// part of the name, not of the order of the list: the same route has the
+/// same object wherever it stands in the spec.
+pub fn route_object_name(exposure: &str, route: &str, scope: Scope) -> String {
+    suffixed(&format!("{exposure}-{route}"), name_suffix(scope))
+}
+
+fn suffixed(stem: &str, suffix: &str) -> String {
+    let full = format!("{stem}{suffix}");
     if full.len() <= MAX_NAME_LEN {
         return full;
     }
     const DIGEST_LEN: usize = 9;
     let budget = MAX_NAME_LEN - suffix.len() - DIGEST_LEN;
     let mut name = String::new();
-    name.push_str(utf8_prefix(exposure, budget).trim_end_matches(['-', '.']));
-    name.push_str(&format!("-{:08x}{suffix}", fnv1a(exposure)));
+    name.push_str(utf8_prefix(stem, budget).trim_end_matches(['-', '.']));
+    name.push_str(&format!("-{:08x}{suffix}", fnv1a(stem)));
     name
 }
 

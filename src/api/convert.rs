@@ -8,11 +8,11 @@ use std::net::IpAddr;
 use kube::{Resource, ResourceExt};
 use thiserror::Error;
 
-use crate::api::exposure::MAX_ADDRESSES;
-use crate::api::{Exposure, SpecAddress};
+use crate::api::exposure::{MAX_ADDRESSES, MAX_ROUTES};
+use crate::api::{Exposure, SpecAddress, SpecRoute};
 use crate::model::{
-    ExposureModel, Hostname, HostnameError, Owner, Publication, Scope, Service, ServiceError,
-    Target,
+    ExposureModel, Hostname, HostnameError, Owner, Protocol, Publication, Route, Scope, Service,
+    ServiceError, Target,
 };
 
 /// Why an `Exposure` cannot become a model.
@@ -27,14 +27,16 @@ pub enum ConvertError {
     /// The object has no `metadata.name`.
     #[error("the Exposure has no name")]
     MissingName,
-    /// None of `spec.serviceRef`, `spec.address` and `spec.addresses`.
+    /// None of `spec.serviceRef`, `spec.address`, `spec.addresses` and
+    /// `spec.routes`.
     #[error(
-        "none of spec.serviceRef, spec.address and spec.addresses is set: exactly one of them is"
+        "none of spec.serviceRef, spec.address, spec.addresses and spec.routes is set: exactly one of them is"
     )]
     NoTarget,
-    /// More than one of `spec.serviceRef`, `spec.address` and `spec.addresses`.
+    /// More than one of `spec.serviceRef`, `spec.address`, `spec.addresses`
+    /// and `spec.routes`.
     #[error(
-        "more than one of spec.serviceRef, spec.address and spec.addresses is set: exactly one of them is"
+        "more than one of spec.serviceRef, spec.address, spec.addresses and spec.routes is set: exactly one of them is"
     )]
     SeveralTargets,
     /// `spec.serviceRef` is not a valid reference.
@@ -74,6 +76,60 @@ pub enum ConvertError {
         /// The bound of the schema.
         max: usize,
     },
+    /// `spec.routes` is there and holds nothing.
+    #[error("spec.routes is empty: at least one route is needed")]
+    NoRoutes,
+    /// The spec lists more routes than the schema allows.
+    #[error("spec.routes lists {count} routes: at most {max}")]
+    TooManyRoutes {
+        /// How many there are.
+        count: usize,
+        /// The bound of the schema.
+        max: usize,
+    },
+    /// The name of a route is not a DNS label.
+    #[error("spec.routes[{index}] has the name {name:?}: not a DNS label")]
+    InvalidRouteName {
+        /// Where it is in the list.
+        index: usize,
+        /// The name as it was written.
+        name: String,
+    },
+    /// `spec.routes` lists a route name twice. The API server refuses it
+    /// (`x-kubernetes-list-type: map`); the model refuses it too.
+    #[error("spec.routes lists the route {0} twice")]
+    DuplicateRoute(String),
+    /// The port of a route is not between 1 and 65535.
+    #[error("spec.routes[{index}] ({name}) has the port {port}: not between 1 and 65535")]
+    InvalidRoutePort {
+        /// Where it is in the list.
+        index: usize,
+        /// The name of the route.
+        name: String,
+        /// The port as it was written.
+        port: i32,
+    },
+    /// The Service of a route is not a valid reference.
+    #[error("spec.routes[{index}] ({name}) has a service reference that is not valid: {source}")]
+    RouteService {
+        /// Where it is in the list.
+        index: usize,
+        /// The name of the route.
+        name: String,
+        /// What is wrong with the reference.
+        #[source]
+        source: ServiceError,
+    },
+    /// Two routes are on one port.
+    #[error("the routes {first} and {second} of spec.routes share port {port}")]
+    SharedRoutePort {
+        /// The first of the two, in the order of the spec.
+        first: String,
+        /// The other one.
+        second: String,
+        /// The port they share.
+        port: u16,
+    },
     /// A hostname of the spec is not accepted by the model.
     #[error("the {scope} publication has an invalid hostname: {source}")]
     InvalidHostname {
@@ -111,9 +167,9 @@ pub enum ConvertError {
 ///
 /// `cluster` is the `clusterId` of the controller configuration: the first
 /// part of the owner identity. The result is valid by construction: the
-/// hostname rules are enforced here, and so is the choice between a
-/// Service and addresses. An Exposure with both publications off is a
-/// model with no publication.
+/// hostname rules are enforced here, and so is the choice between a Service,
+/// addresses and routes. An Exposure with both publications off is a model
+/// with no publication.
 pub fn to_model(exposure: &Exposure, cluster: &str) -> Result<ExposureModel, ConvertError> {
     let meta = exposure.meta();
     let owner = Owner {
@@ -162,26 +218,32 @@ pub fn to_model(exposure: &Exposure, cluster: &str) -> Result<ExposureModel, Con
 }
 
 /// What the names of the Exposure lead to: the Service of `spec.serviceRef`,
-/// the address of `spec.address`, or the addresses of `spec.addresses`.
-/// Exactly one of the three fields is set.
+/// the address of `spec.address`, the addresses of `spec.addresses`, or the
+/// routes of `spec.routes`. Exactly one of the four fields is set.
 fn target(exposure: &Exposure) -> Result<Target, ConvertError> {
     let spec = &exposure.spec;
-    match (&spec.service_ref, &spec.address, &spec.addresses) {
-        (Some(service), None, None) => Service::new(&service.name, service.port)
+    match (
+        &spec.service_ref,
+        &spec.address,
+        &spec.addresses,
+        &spec.routes,
+    ) {
+        (Some(service), None, None, None) => Service::new(&service.name, service.port)
             .map(Target::Service)
             .map_err(ConvertError::Service),
-        (None, Some(address), None) => {
+        (None, Some(address), None, None) => {
             inside_only(exposure)?;
             address
                 .parse()
                 .map(|address| Target::Addresses(vec![address]))
                 .ok_or_else(|| ConvertError::InvalidAddress(address.as_str().to_owned()))
         }
-        (None, None, Some(list)) => {
+        (None, None, Some(list), None) => {
             inside_only(exposure)?;
             addresses(list).map(Target::Addresses)
         }
-        (None, None, None) => Err(ConvertError::NoTarget),
+        (None, None, None, Some(list)) => routes(list).map(Target::Routes),
+        (None, None, None, None) => Err(ConvertError::NoTarget),
         _ => Err(ConvertError::SeveralTargets),
     }
 }
@@ -222,4 +284,76 @@ fn addresses(list: &[SpecAddress]) -> Result<Vec<IpAddr>, ConvertError> {
         addresses.push(address);
     }
     Ok(addresses)
+}
+
+/// The routes of `spec.routes`: validated, in the order of the spec, no name
+/// twice, no port twice, and no more than the schema allows.
+fn routes(list: &[SpecRoute]) -> Result<Vec<Route>, ConvertError> {
+    if list.is_empty() {
+        return Err(ConvertError::NoRoutes);
+    }
+    let count = list.len();
+    let max = MAX_ROUTES;
+    if count > max {
+        return Err(ConvertError::TooManyRoutes { count, max });
+    }
+    let mut routes = Vec::with_capacity(count);
+    for (index, spec) in list.iter().enumerate() {
+        let name = &spec.name;
+        if routes.iter().any(|route: &Route| &route.name == name) {
+            return Err(ConvertError::DuplicateRoute(name.clone()));
+        }
+        if !crate::model::is_dns_label(name) {
+            return Err(ConvertError::InvalidRouteName {
+                index,
+                name: name.clone(),
+            });
+        }
+        let port = u16::try_from(spec.port)
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or(ConvertError::InvalidRoutePort {
+                index,
+                name: name.clone(),
+                port: spec.port,
+            })?;
+        let service =
+            Service::new(&spec.service_ref.name, spec.service_ref.port).map_err(|source| {
+                ConvertError::RouteService {
+                    index,
+                    name: name.clone(),
+                    source,
+                }
+            })?;
+        if let Some(other) = routes.iter().find(|route| route.port == port) {
+            return Err(ConvertError::SharedRoutePort {
+                first: other.name.clone(),
+                second: name.clone(),
+                port,
+            });
+        }
+        routes.push(Route {
+            name: name.clone(),
+            protocol: protocol(spec.protocol),
+            port,
+            service,
+        });
+    }
+    Ok(routes)
+}
+
+/// The protocol of a route, as the model has it.
+fn protocol(written: crate::api::Protocol) -> Protocol {
+    match written {
+        crate::api::Protocol::Https => Protocol::Https,
+        crate::api::Protocol::Tcp => Protocol::Tcp,
+    }
+}
+
+/// The protocol of a route, as the spec and the status spell it.
+pub fn spelled(protocol: Protocol) -> crate::api::Protocol {
+    match protocol {
+        Protocol::Https => crate::api::Protocol::Https,
+        Protocol::Tcp => crate::api::Protocol::Tcp,
+    }
 }

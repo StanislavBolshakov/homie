@@ -8,18 +8,18 @@ use homie::api::{Exposure, ExposureStatus, PublishedName};
 use homie::controller::Context;
 use homie::controller::events::Emitter;
 use homie::model::Hostname;
-use homie::providers::{Dns, route};
-use k8s_openapi::api::core::v1::Service;
+use homie::providers::Dns;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
 use kube::Resource;
 use kube::core::DynamicObject;
 use kube::runtime::reflector::store::Writer;
-use kube::runtime::watcher::Event;
 use serde_json::json;
 
 use super::fake_api::FakeApi;
 use super::mikrotik::Lab as RouterLab;
-use super::pass::{self, condition, exposure, held, service, status, stored};
+use super::pass::{
+    self, condition, exposure, exposure_with_routes, held, service, ssh_service, status, stored,
+};
 use super::router::Router;
 
 /// The internal VIP of the configuration of the tests.
@@ -37,6 +37,8 @@ pub struct Rig {
     pub known: Writer<Exposure>,
     /// Every route the controller knows, ours and the others.
     pub routes: Writer<DynamicObject>,
+    /// Every TCP route the controller knows, ours and the others.
+    pub tcp_routes: Writer<DynamicObject>,
 }
 
 impl Rig {
@@ -44,11 +46,25 @@ impl Rig {
     /// events written when `events` is, and with the `readiness` section
     /// when `readiness` has one.
     pub async fn start(provider: bool, events: bool, readiness: Option<&str>) -> Self {
-        Self::with_router(
+        Self::around(
             RouterLab::shared().router().await,
             provider,
             events,
             readiness,
+            false,
+        )
+        .await
+    }
+
+    /// The same, for an Exposure with several routes: the site serves TCP on
+    /// 22, and the Services of both routes are in the cache.
+    pub async fn start_routes(provider: bool, events: bool, readiness: Option<&str>) -> Self {
+        Self::around(
+            RouterLab::shared().router().await,
+            provider,
+            events,
+            readiness,
+            true,
         )
         .await
     }
@@ -60,6 +76,16 @@ impl Rig {
         events: bool,
         readiness: Option<&str>,
     ) -> Self {
+        Self::around(router, provider, events, readiness, false).await
+    }
+
+    async fn around(
+        router: Router,
+        provider: bool,
+        events: bool,
+        readiness: Option<&str>,
+        routes: bool,
+    ) -> Self {
         let dns = if provider {
             vec![Dns::MikroTik(Arc::new(
                 RouterLab::shared().provider(&router, 5),
@@ -67,49 +93,71 @@ impl Rig {
         } else {
             Vec::new()
         };
-        let mut rig = Self::with_dns(dns, events, readiness).await;
+        let mut rig = if routes {
+            Self::with_routes(dns, events, readiness).await
+        } else {
+            Self::with_dns(dns, events, readiness).await
+        };
         rig.router = router;
         rig
     }
 
     /// The same, with the DNS providers the test gives, and no router.
     pub async fn with_dns(dns: Vec<Dns>, events: bool, readiness: Option<&str>) -> Self {
+        Self::built(
+            dns,
+            events,
+            pass::config(readiness),
+            pass::Caches::with_services(&[service()]),
+            exposure(&[pass::HOST], &[]),
+        )
+        .await
+    }
+
+    /// For an Exposure with several routes ([`pass::exposure_with_routes`]):
+    /// the site serves TCP on 22, and the Services of both routes are in the
+    /// cache. The Exposure is stored as the shorthand one is.
+    pub async fn with_routes(dns: Vec<Dns>, events: bool, readiness: Option<&str>) -> Self {
+        Self::built(
+            dns,
+            events,
+            pass::config_with_tcp(readiness),
+            pass::Caches::with_services(&[service(), ssh_service()]),
+            exposure_with_routes(&[pass::HOST], &[]),
+        )
+        .await
+    }
+
+    async fn built(
+        dns: Vec<Dns>,
+        events: bool,
+        config: homie::config::Config,
+        caches: pass::Caches,
+        exposure: Exposure,
+    ) -> Self {
         let api = FakeApi::start().await;
-        let routes = route::kube::api_resource();
-        let mut services = Writer::<Service>::new(());
-        services.apply_watcher_event(&Event::Apply(service()));
-        let known = Writer::<Exposure>::new(());
-        let routes_cache = Writer::<DynamicObject>::new(routes.clone());
         let emitter = if events {
             Emitter::new(api.client(), Some("homie-test".to_owned()))
         } else {
             Emitter::off()
         };
-        let config = pass::config(readiness);
-        let prober = config.readiness.as_ref().map(|readiness| {
-            homie::readiness::Prober::new(readiness, homie::renderer::traefik::UNROUTED)
-                .expect("the trust store of the check")
-        });
-        let ctx = Arc::new(Context::new(
-            config,
-            api.client(),
-            routes.clone(),
-            known.as_reader(),
-            routes_cache.as_reader(),
-            services.as_reader(),
-            prober,
-            dns,
-            emitter,
-        ));
-        stored(&api, &exposure(&[pass::HOST], &[]));
+        let ctx = pass::wired(config, &api, &caches, dns, emitter).await;
+        stored(&api, &exposure);
         // A router the test did not give is one nobody talks to.
         let router = RouterLab::shared().router().await;
+        let pass::Caches {
+            exposures: known,
+            routes,
+            tcp_routes,
+            ..
+        } = caches;
         Self {
             api,
             router,
             ctx,
             known,
-            routes: routes_cache,
+            routes,
+            tcp_routes,
         }
     }
 

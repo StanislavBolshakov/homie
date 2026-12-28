@@ -107,13 +107,14 @@ fn the_readiness_table_says_what_the_code_defaults() {
             section.timeouts.dns,
             section.timeouts.tcp,
             section.timeouts.tls,
-            section.timeouts.http
+            section.timeouts.http,
+            section.timeouts.endpoints
         ],
-        "the timeouts of the table, dns, tcp, tls, http"
+        "the timeouts of the table, dns, tcp, tls, http, endpoints"
     );
     assert_eq!(
         numbers(&default_of("timeouts")),
-        [5, 5, 10, 10],
+        [5, 5, 10, 10, 5],
         "the timeouts of the code"
     );
     assert_eq!(

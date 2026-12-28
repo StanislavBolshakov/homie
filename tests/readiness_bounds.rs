@@ -46,6 +46,7 @@ fn config(resolver: SocketAddr, port: u16) -> ReadinessConfig {
             tcp: 2,
             tls: 2,
             http: 2,
+            endpoints: 5,
         },
         schedule: Schedule::default(),
     }

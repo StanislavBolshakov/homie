@@ -37,6 +37,17 @@ HOMIE reports `ObjectNameConflict` and leaves it alone, including in a
 server-side apply. It does not hold a deletion either: the finalizer goes,
 the object stays, and an `ObjectNameConflict` warning says so.
 
+The names of the objects come from the Exposure alone, never from the order
+of a list: `<name>-internal`, `<name>-external`, and for every route of
+`spec.routes` ([ADR 0008](../adr/0008-an-exposure-may-list-several-routes.md))
+`<name>-<route>-<scope>`, in the namespace of the Exposure. An object with
+the label and the annotation of another Exposure is not this Exposure's
+either: it is left alone as a foreign one is, and a re-created Exposure
+with the same name adopts the objects of the old one, as it adopts the
+records. What the spec of an Exposure names no more, a route taken out of
+the list, is found in the caches of the controller and removed on the next
+pass.
+
 ## 3. DNS records
 
 | Provider | Marker |
@@ -54,7 +65,10 @@ name that carries it belongs to the Exposure as a whole, and its `A` and
 administrator included. The target changes nothing here: an Exposure that names
 an address has the same markers, the same seniority and the same conflicts as
 one that names a Service
-([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md)).
+([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md)), and one that
+names several routes has the records of a Service, written once for the
+Exposure however many routes it has
+([ADR 0008](../adr/0008-an-exposure-may-list-several-routes.md)).
 
 CoreDNS checks the TSIG key against its `allow` rule and nothing else. That
 a record belongs to HOMIE is HOMIE's own discipline; the key guards the zone
@@ -66,6 +80,8 @@ against everybody else.
 |---|---|---|
 | One hostname, one scope, two Exposures | the planner, from the cache of all Exposures | The older Exposure keeps the hostname: creation timestamp, then namespace and name. The other one gets `HostnameConflict` and nothing is created for that hostname. A change of one requeues the other. |
 | One hostname on the same entry point in a foreign `IngressRoute` | the Traefik provider, from the exact `Host()` rules of foreign routes | `HostnameConflict`. The foreign route is not touched. |
+| One TCP port, inside, two Exposures | the planner, from the cache of all Exposures | The older Exposure keeps the port, by the seniority of a hostname. The other one gets `PortConflict` on that route, and nothing is published on it. The other routes of the Exposure are published. |
+| A TCP route of someone else on the entry point that serves the port | the Traefik provider, from the cache of the `IngressRouteTCP` objects | `PortConflict`. The other route is not touched, whoever made it: HOMIE's for another Exposure as much as a foreign one. A route of HTTP on that entry point is not examined. |
 | An object of the route's name without the label | the Traefik provider | `ObjectNameConflict`. Not touched. It does not hold a deletion. |
 | An A, AAAA or CNAME record at the hostname without our marker, or a CNAME record with it | the DNS provider | `ConflictingRecord`. Not touched. |
 
@@ -136,6 +152,9 @@ no command for them in the MVP.
   sweep of section 6 removes them. The deletion is not blocked on it.
 - An object of the name of a route of the Exposure that is not ours does
   not hold the finalizer (section 2): it stays, and a warning says so.
+- Every object of the Exposure goes before the records: the two of its one
+  route, or one per route of `spec.routes`, and what the caches hold of it
+  that its spec names no more.
 - While the cleanup cannot finish, the status says which part could not go
   and why: that part is `False` with the reason and the message of the
   provider, and the other parts say `Disabled`. The pass comes back after

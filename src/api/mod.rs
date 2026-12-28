@@ -20,14 +20,20 @@ mod convert_tests;
 mod crd_tests;
 
 #[cfg(test)]
+mod routes_status_tests;
+
+#[cfg(test)]
+mod routes_tests;
+
+#[cfg(test)]
 mod target_tests;
 
 pub use conditions::PartState;
-pub use convert::{ConvertError, to_model};
+pub use convert::{ConvertError, spelled, to_model};
 pub use exposure::{
     EXTERNAL, Exposure, ExposureSpec, ExposureStatus, HOSTNAME_PATTERN, INTERNAL, MAX_ADDRESS_LEN,
-    MAX_ADDRESSES, MAX_HOSTNAMES, Publication, PublishedName, SERVICE_NAME_PATTERN, ServiceRef,
-    SpecAddress, SpecHostname,
+    MAX_ADDRESSES, MAX_HOSTNAMES, MAX_ROUTES, Protocol, Publication, PublishedName, RouteStatus,
+    SERVICE_NAME_PATTERN, ServiceRef, SpecAddress, SpecHostname, SpecRoute,
 };
 
 /// The CRD of the `Exposure`, as JSON: what `homie crd` prints, and what is

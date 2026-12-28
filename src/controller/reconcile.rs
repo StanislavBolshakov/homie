@@ -6,14 +6,17 @@
 //! 2. The finalizer is ensured.
 //! 3. The Service and its port are checked. Nothing is published when they
 //!    are not there. An Exposure that names an address has no Service: for
-//!    it the step is empty.
+//!    it the step is empty. An Exposure with several routes checks the
+//!    Service of each route in step 4.
 //! 4. One route per publication: the conflicts, then the apply. For an
 //!    Exposure that names an address no route is made; one that was there
-//!    goes, and the names are its own.
+//!    goes, and the names are its own. An Exposure with several routes makes
+//!    each one its own way (`multi`), and what no spec names any more goes.
 //! 5. The DNS records of the internal names: CoreDNS, then MikroTik.
 //! 6. The active check of the internal publication, after its records and
 //!    when it is configured: the name resolves when the check asks for it.
 //!    An Exposure that names an address has no route: nothing is checked.
+//!    An Exposure with several routes has each one asked its own way.
 //! 7. The status, when it changed, then the events of what turned.
 //!
 //! When the pass comes back: a pass that failed in a provider waits its
@@ -30,11 +33,12 @@ use kube::runtime::events::EventType;
 use kube::{Resource, ResourceExt};
 
 use crate::api::{
-    ConvertError, Exposure, PartState, PublishedName, conditions, conditions::reason, to_model,
+    ConvertError, Exposure, PartState, PublishedName, RouteStatus, conditions, conditions::reason,
+    to_model,
 };
 use crate::controller::context::Context;
 use crate::controller::{
-    check, deletion, dns, events, finalizer,
+    check, deletion, dns, events, finalizer, multi, multi_check,
     routes::{self, Outcome},
     service, status,
 };
@@ -185,6 +189,8 @@ async fn pass_woken(
     let generation = exposure.meta().generation.unwrap_or_default();
     let mut parts = conditions::Parts::nothing_requested();
     let mut progress = Progress::default();
+    // One line per route of `spec.routes`; nothing for any other Exposure.
+    let mut routes = Vec::new();
     match to_model(exposure, &ctx.config.cluster_id) {
         Err(error) => {
             invalid(exposure, &error, &mut parts);
@@ -192,11 +198,20 @@ async fn pass_woken(
             progress.published = published_of(exposure);
         }
         Ok(model) => {
-            publish_all(ctx, exposure, &model, generation, &mut parts, &mut progress).await
+            publish_all(
+                ctx,
+                exposure,
+                &model,
+                generation,
+                &mut parts,
+                &mut progress,
+                &mut routes,
+            )
+            .await
         }
     }
     let published = std::mem::take(&mut progress.published);
-    let (status, _) = status::write(ctx, exposure, &parts, published).await?;
+    let (status, _) = status::write(ctx, exposure, &parts, published, routes).await?;
     announce(ctx, exposure, &status).await;
     if by_clock {
         for provider in &progress.wrote {
@@ -266,6 +281,7 @@ async fn publish_all(
     generation: i64,
     parts: &mut conditions::Parts,
     progress: &mut Progress,
+    routes: &mut Vec<RouteStatus>,
 ) {
     let internal = model.publication(Scope::Internal).is_some();
     let external = model.publication(Scope::External).is_some();
@@ -294,12 +310,30 @@ async fn publish_all(
         progress.retry |= refused.retry;
         return;
     }
+    // Several routes: the internal publication is made route by route, each
+    // with its own Service, before the scopes come here.
+    let mut listed = None;
+    if let (Target::Routes(list), Some(publication)) =
+        (&model.target, model.publication(Scope::Internal))
+    {
+        listed = Some(multi::publish(ctx, exposure, model, publication, list).await);
+    }
     // Both scopes come here, published or not: a publication that was turned
     // off has its route removed.
-    let mut names = dns::Names::Gone;
+    let mut names = listed.as_ref().map_or(dns::Names::Gone, multi::names);
     // The internal route is as desired: it is checked after its records.
     let mut to_check: Option<Vec<Hostname>> = None;
     for scope in [Scope::Internal, Scope::External] {
+        if let Some(published) = &listed
+            && scope == Scope::Internal
+        {
+            // Made above, route by route.
+            progress.retry |= published.retry;
+            if published.changed {
+                progress.wrote.insert(Provider::Traefik);
+            }
+            continue;
+        }
         // An address: no route for the internal publication. The names are
         // those of the publication, and a route that was there goes.
         let outcome = match (&model.target, model.publication(scope)) {
@@ -347,6 +381,8 @@ async fn publish_all(
                             parts.internal_route =
                                 PartState::NotApplicable(routes::NO_ROUTE.to_owned());
                         }
+                        // Made route by route above, or off: never an outcome here.
+                        Target::Routes(_) => unreachable!("several routes are made route by route"),
                     }
                     continue;
                 }
@@ -408,6 +444,12 @@ async fn publish_all(
     // The check of the internal route comes after its records: the name
     // resolves when the check asks for it, and a new Exposure is `Ready` on
     // its first pass.
+    if let Some(published) = &mut listed {
+        let (state, lines, due) = multi_check::checked(ctx, exposure, published, generation).await;
+        progress.sooner(due);
+        parts.internal_route = state;
+        *routes = lines;
+    }
     if let Some(hostnames) = to_check {
         let checked = check::internal(
             ctx,
@@ -420,6 +462,20 @@ async fn publish_all(
         .await;
         progress.sooner(checked.due);
         parts.internal_route = checked.state;
+    }
+    // What no spec names any more goes: the objects of before, for an
+    // Exposure whose spec changed shape. The caches say what there is.
+    let swept = multi::sweep(ctx, &model.owner, &multi::kept(model)).await;
+    if swept.changed {
+        progress.wrote.insert(Provider::Traefik);
+    }
+    if let Some((state, retry)) = swept.failure {
+        progress.retry |= retry;
+        match (&mut listed, internal) {
+            (Some(published), _) => published.leftover = Some(state),
+            (None, true) => parts.internal_route = state,
+            (None, false) => parts.external_route = state,
+        }
     }
     progress
         .published

@@ -1,0 +1,33 @@
+# An Exposure with several routes, each behind its own Service: `forgejo`
+# over HTTPS on 443, and `forgejo-ssh` over TCP on 22, under one name. The
+# HTTPS route is an IngressRoute on the HTTPS entry point of the site; the
+# TCP route is an IngressRouteTCP on the entry point the configuration names
+# for its port (`routes.tcp`), and it passes the connection through with no
+# TLS. The names resolve to the internal address once: the records are those
+# of the Exposure. A TCP route publishes inside only.
+apiVersion: homie.twistedminds.ru/v1alpha1
+kind: Exposure
+metadata:
+  name: git
+  namespace: git
+spec:
+  routes:
+    - name: web
+      protocol: HTTPS
+      port: 443
+      serviceRef:
+        name: forgejo
+        port: 3000
+    - name: ssh
+      protocol: TCP
+      port: 22
+      serviceRef:
+        name: forgejo-ssh
+        port: 22
+  internal:
+    enabled: true
+    hostnames:
+      - git.home.example.com
+  external:
+    enabled: false
+    hostnames: []

@@ -19,7 +19,8 @@ use crate::providers::Dns;
 use crate::readiness::Prober;
 use crate::readiness::schedule::LastCheck;
 
-/// One publication of one Exposure: what a remembered check is keyed by.
+/// One publication of one Exposure, or one route of `spec.routes`: what a
+/// remembered check is keyed by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckKey {
     /// The namespace of the Exposure.
@@ -31,6 +32,9 @@ pub struct CheckKey {
     pub uid: String,
     /// The publication.
     pub scope: Scope,
+    /// The route of `spec.routes` the check is of. `None`: the one route of
+    /// the Exposure, made for `spec.serviceRef`.
+    pub route: Option<String>,
 }
 
 impl CheckKey {
@@ -41,6 +45,16 @@ impl CheckKey {
             name: name.to_owned(),
             uid: uid.to_owned(),
             scope,
+            route: None,
+        }
+    }
+
+    /// The key of one route of `spec.routes`. Routes are published inside
+    /// only, like every route while no public DNS provider is configured.
+    pub fn of_route(namespace: &str, name: &str, uid: &str, route: &str) -> Self {
+        Self {
+            route: Some(route.to_owned()),
+            ..Self::new(namespace, name, uid, Scope::Internal)
         }
     }
 }
@@ -53,12 +67,20 @@ impl PartialOrd for CheckKey {
 
 impl Ord for CheckKey {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        (&self.namespace, &self.name, &self.uid, self.scope.as_str()).cmp(&(
-            &other.namespace,
-            &other.name,
-            &other.uid,
-            other.scope.as_str(),
-        ))
+        (
+            &self.namespace,
+            &self.name,
+            &self.uid,
+            self.scope.as_str(),
+            &self.route,
+        )
+            .cmp(&(
+                &other.namespace,
+                &other.name,
+                &other.uid,
+                other.scope.as_str(),
+                &other.route,
+            ))
     }
 }
 
@@ -68,12 +90,16 @@ pub struct Context {
     pub config: Config,
     /// The API server.
     pub client: Client,
-    /// What kind of object the routes are.
+    /// What kind of object the HTTPS routes are.
     pub routes: ApiResource,
+    /// What kind of object the TCP routes are.
+    pub tcp_routes: ApiResource,
     /// Every Exposure, from the store of the controller.
     pub exposures: Store<Exposure>,
-    /// Every route in every namespace, ours and the others.
+    /// Every HTTPS route in every namespace, ours and the others.
     pub routes_cache: Store<DynamicObject>,
+    /// Every TCP route in every namespace, ours and the others.
+    pub tcp_routes_cache: Store<DynamicObject>,
     /// Every Service.
     pub services: Store<Service>,
     /// The active check. `None`: it is not configured.
@@ -99,8 +125,10 @@ impl Context {
         config: Config,
         client: Client,
         routes: ApiResource,
+        tcp_routes: ApiResource,
         exposures: Store<Exposure>,
         routes_cache: Store<DynamicObject>,
+        tcp_routes_cache: Store<DynamicObject>,
         services: Store<Service>,
         prober: Option<Prober>,
         dns: Vec<Dns>,
@@ -110,8 +138,10 @@ impl Context {
             config,
             client,
             routes,
+            tcp_routes,
             exposures,
             routes_cache,
+            tcp_routes_cache,
             services,
             prober,
             dns,
@@ -203,8 +233,16 @@ impl Context {
 
 /// The route cache as plain values: what the pure functions read.
 pub fn cached_routes(context: &Context) -> Vec<serde_json::Value> {
-    context
-        .routes_cache
+    cached(&context.routes_cache)
+}
+
+/// The TCP route cache as plain values.
+pub fn cached_tcp_routes(context: &Context) -> Vec<serde_json::Value> {
+    cached(&context.tcp_routes_cache)
+}
+
+fn cached(cache: &Store<DynamicObject>) -> Vec<serde_json::Value> {
+    cache
         .state()
         .iter()
         .filter_map(|route| serde_json::to_value(route.as_ref()).ok())

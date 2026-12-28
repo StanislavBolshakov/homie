@@ -173,7 +173,7 @@ fn words_of_the_events() -> Vec<String> {
 #[test]
 fn the_events_of_the_documents_are_the_ones_the_code_writes() {
     let words = words_of_the_events();
-    assert_eq!(words.len(), 6, "three constants and three warnings");
+    assert_eq!(words.len(), 7, "three constants and four warnings");
 
     let design = read("docs/design/02-api.md");
     let section = &design[design.find("## 4. Events").expect("the events")..];

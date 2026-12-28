@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::api::{Exposure, ExposureSpec, Publication, ServiceRef, SpecHostname, to_model};
 use crate::config::{EntryPoints, Renderer, RoutesConfig, TlsConfig, TlsMode};
 use crate::model::{ExposureModel, Scope};
-use crate::providers::route::plan::{Change, is_ours, mismatch, plan};
+use crate::providers::route::plan::{Change, is_ours, mismatch, owned_by, plan};
 use crate::renderer::traefik;
 use crate::renderer::{ANNOTATION_OWNER, LABEL_MANAGED_BY, LABEL_SCOPE};
 
@@ -24,6 +24,7 @@ fn routes() -> RoutesConfig {
             internal: Some(TlsMode::resolver("internal-ca")),
             external: None,
         },
+        tcp: Default::default(),
     }
 }
 
@@ -37,6 +38,7 @@ fn model(hostnames: &[&str]) -> ExposureModel {
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: Publication {
                 enabled: true,
                 hostnames: hostnames
@@ -160,6 +162,71 @@ fn our_labels_and_the_owner_must_be_ours() {
         .unwrap()
         .remove(ANNOTATION_OWNER);
     assert_eq!(mismatch(&desired, &unowned), Some("the owner annotation"));
+}
+
+#[test]
+fn a_route_of_homie_that_another_exposure_made_is_foreign() {
+    // The object of a route of Exposure `git` may carry the name of the one
+    // route of Exposure `git-ssh`. Each keeps to its own: nothing is applied
+    // over the object of another Exposure, whatever its spec says.
+    let desired = desired(&HOSTS);
+    let mut other_owner = live(&desired);
+    other_owner["metadata"]["annotations"][ANNOTATION_OWNER] = json!("home-1/git/other/uid-2");
+    assert_eq!(plan(&desired, Some(&other_owner)), Change::Foreign);
+    // Another cluster or namespace, no UID, or one with whitespace: all
+    // somebody else.
+    for identity in [
+        "home-2/git/git/uid-1",
+        "home-1/other/git/uid-1",
+        "home-1/git/git/",
+        "home-1/git/git/uid 1",
+    ] {
+        let mut other = live(&desired);
+        other["metadata"]["annotations"][ANNOTATION_OWNER] = json!(identity);
+        assert_eq!(plan(&desired, Some(&other)), Change::Foreign, "{identity}");
+    }
+}
+
+#[test]
+fn what_the_predecessor_made_is_adopted_and_what_names_no_owner_is_too() {
+    // The Exposure was created again under the same name: the object of
+    // before is updated to the identity of today, not refused.
+    let desired = desired(&HOSTS);
+    let mut predecessor = live(&desired);
+    predecessor["metadata"]["annotations"][ANNOTATION_OWNER] = json!("home-1/git/git/uid-0");
+    assert_eq!(plan(&desired, Some(&predecessor)), Change::Update);
+    let mut unowned = live(&desired);
+    unowned["metadata"]["annotations"] = json!({});
+    assert_eq!(plan(&desired, Some(&unowned)), Change::Update);
+}
+
+#[test]
+fn owned_by_tells_whose_an_object_of_homie_is() {
+    let desired = desired(&HOSTS);
+    let owner = model(&HOSTS).owner;
+    assert!(owned_by(&live(&desired), &owner));
+    let mut predecessor = live(&desired);
+    predecessor["metadata"]["annotations"][ANNOTATION_OWNER] = json!("home-1/git/git/uid-0");
+    assert!(
+        owned_by(&predecessor, &owner),
+        "the predecessor is the same Exposure"
+    );
+    let mut unowned = live(&desired);
+    unowned["metadata"]["annotations"] = json!({});
+    assert!(
+        owned_by(&unowned, &owner),
+        "no annotation names nobody else"
+    );
+    let mut other = live(&desired);
+    other["metadata"]["annotations"][ANNOTATION_OWNER] = json!("home-1/git/other/uid-2");
+    assert!(!owned_by(&other, &owner));
+    // Without the label it is not HOMIE's, whatever the annotation says.
+    let mut foreign = live(&desired);
+    foreign["metadata"]["labels"]
+        .as_object_mut()
+        .unwrap()
+        .remove(LABEL_MANAGED_BY);
+    assert!(!owned_by(&foreign, &owner));
 }
 
 #[test]

@@ -8,7 +8,7 @@ use kube::Resource;
 use kube::ResourceExt;
 use kube::api::{Patch, PatchParams};
 
-use crate::api::{Exposure, ExposureStatus, PublishedName, conditions};
+use crate::api::{Exposure, ExposureStatus, PublishedName, RouteStatus, conditions};
 use crate::controller::context::Context;
 
 /// The status as this pass computed it.
@@ -16,11 +16,13 @@ pub fn computed(
     exposure: &Exposure,
     parts: &conditions::Parts,
     published: Vec<PublishedName>,
+    routes: Vec<RouteStatus>,
 ) -> ExposureStatus {
     conditions::status(
         exposure.meta().generation.unwrap_or_default(),
         parts,
         published,
+        routes,
         exposure.status.as_ref(),
         now(),
     )
@@ -45,8 +47,9 @@ pub async fn write(
     exposure: &Exposure,
     parts: &conditions::Parts,
     published: Vec<PublishedName>,
+    routes: Vec<RouteStatus>,
 ) -> Result<(ExposureStatus, bool), kube::Error> {
-    let status = computed(exposure, parts, published);
+    let status = computed(exposure, parts, published, routes);
     if conditions::unchanged(&status, exposure.status.as_ref()) {
         return Ok((status, false));
     }
@@ -70,7 +73,16 @@ fn patch_of(status: &ExposureStatus) -> serde_json::Value {
             "internal": status.internal,
             "external": status.external,
             "published": status.published,
+            "routes": status.routes,
             "conditions": status.conditions,
         }
     })
+}
+
+/// The lines of the routes as the status holds them.
+pub fn routes_of(exposure: &Exposure) -> Vec<RouteStatus> {
+    exposure
+        .status
+        .as_ref()
+        .map_or_else(Vec::new, |status| status.routes.clone())
 }

@@ -39,12 +39,15 @@ fn config() -> Config {
 
 fn context(client: kube::Client) -> Arc<Context> {
     let resource = route::kube::api_resource();
+    let tcp_resource = route::kube::tcp_api_resource();
     Arc::new(Context::new(
         config(),
         client,
         resource.clone(),
+        tcp_resource.clone(),
         Writer::<Exposure>::new(()).as_reader(),
         Writer::<kube::core::DynamicObject>::new(resource).as_reader(),
+        Writer::<kube::core::DynamicObject>::new(tcp_resource).as_reader(),
         Writer::<k8s_openapi::api::core::v1::Service>::new(()).as_reader(),
         None,
         Vec::new(),
@@ -62,6 +65,7 @@ fn exposure() -> Arc<Exposure> {
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: Publication {
                 enabled: true,
                 hostnames: vec![SpecHostname::new("git.example.com")],

@@ -1,5 +1,6 @@
 //! The exposure of one target: who owns it, where it is published and under which names.
-//! The target is a Service of the cluster, or addresses that only DNS records lead to.
+//! The target is a Service of the cluster, addresses that only DNS records lead to,
+//! or several routes, each behind its own Service.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
@@ -74,9 +75,15 @@ impl Owner {
     /// which is adopted. Anything that is not a complete marker of four
     /// parts is not ours, and neither is one with whitespace in its UID.
     pub fn claims(&self, marker: &str) -> bool {
-        let Some(identity) = marker.strip_prefix(MARKER_PREFIX) else {
-            return false;
-        };
+        marker
+            .strip_prefix(MARKER_PREFIX)
+            .is_some_and(|identity| self.owns(identity))
+    }
+
+    /// Whether an identity, the annotation of a route object or the part of
+    /// a marker after the prefix, names the same cluster, namespace and
+    /// name, with a UID. See [`claims`](Self::claims) for what is refused.
+    pub fn owns(&self, identity: &str) -> bool {
         let mut parts = identity.split('/');
         parts.next() == Some(self.cluster.as_str())
             && parts.next() == Some(self.namespace.as_str())
@@ -122,7 +129,7 @@ impl Service {
     }
 }
 
-fn is_dns_label(text: &str) -> bool {
+pub(crate) fn is_dns_label(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= Hostname::MAX_LABEL_LEN
         && text
@@ -141,6 +148,45 @@ pub struct Publication {
     pub hostnames: Vec<Hostname>,
 }
 
+/// The protocol of a route: what the clients speak to its port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Protocol {
+    /// HTTPS: the entry point terminates TLS and routes by hostname.
+    Https,
+    /// TCP: the entry point passes the connection through, with no TLS.
+    Tcp,
+}
+
+impl Protocol {
+    /// `HTTPS` or `TCP`, as the spec and the status spell it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Https => "HTTPS",
+            Self::Tcp => "TCP",
+        }
+    }
+}
+
+impl fmt::Display for Protocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One route of an Exposure with several: a port of its names, and the
+/// Service behind it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    /// The name of the route, a DNS label. It names the objects of the route.
+    pub name: String,
+    /// What the clients speak to the port.
+    pub protocol: Protocol,
+    /// The port the clients connect to, on the address the names resolve to.
+    pub port: u16,
+    /// The Service behind the route.
+    pub service: Service,
+}
+
 /// Where the names of an Exposure lead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -152,6 +198,10 @@ pub enum Target {
     /// routed. An IPv4 address gives an A record, an IPv6 one an AAAA record,
     /// and every name answers with all of them.
     Addresses(Vec<IpAddr>),
+    /// Several routes, in the order of the spec, each on its own port: the
+    /// internal VIP answers the names, and one route object per route leads
+    /// to its Service.
+    Routes(Vec<Route>),
 }
 
 impl Target {
@@ -159,15 +209,23 @@ impl Target {
     pub fn service(&self) -> Option<&Service> {
         match self {
             Self::Service(service) => Some(service),
-            Self::Addresses(_) => None,
+            Self::Addresses(_) | Self::Routes(_) => None,
+        }
+    }
+
+    /// The routes, when the names lead to several.
+    pub fn routes(&self) -> &[Route] {
+        match self {
+            Self::Routes(routes) => routes,
+            Self::Service(_) | Self::Addresses(_) => &[],
         }
     }
 
     /// The addresses the internal names must resolve to: those of the spec,
-    /// or the internal VIP alone for a Service.
+    /// or the internal VIP alone for a Service, or for routes.
     pub fn addresses(&self, internal_vip: Ipv4Addr) -> Vec<IpAddr> {
         match self {
-            Self::Service(_) => vec![IpAddr::V4(internal_vip)],
+            Self::Service(_) | Self::Routes(_) => vec![IpAddr::V4(internal_vip)],
             Self::Addresses(addresses) => addresses.clone(),
         }
     }

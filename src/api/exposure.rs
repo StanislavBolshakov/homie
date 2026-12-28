@@ -64,6 +64,47 @@ pub struct ServiceRef {
     pub port: i32,
 }
 
+/// How many routes one Exposure may list.
+pub const MAX_ROUTES: usize = 32;
+
+/// The protocol of a route: what the clients speak to the port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Protocol {
+    /// HTTPS: the entry point terminates TLS and routes by hostname.
+    Https,
+    /// TCP: the entry point passes the connection through, with no TLS.
+    Tcp,
+}
+
+impl Protocol {
+    /// `HTTPS` or `TCP`, as the spec and the status spell it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Https => "HTTPS",
+            Self::Tcp => "TCP",
+        }
+    }
+}
+
+/// One route of `spec.routes`: a port of the names, and the Service behind
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecRoute {
+    /// The name of the route, a DNS label. It names the objects of the route
+    /// and its line in the status.
+    #[schemars(length(min = 1, max = 63), pattern(SERVICE_NAME_PATTERN))]
+    pub name: String,
+    /// `HTTPS` or `TCP`.
+    pub protocol: Protocol,
+    /// The port the clients connect to, on the address the names resolve to.
+    #[schemars(range(min = 1, max = 65535))]
+    pub port: i32,
+    /// The Service behind the route.
+    pub service_ref: ServiceRef,
+}
+
 /// The longest way to write an IPv6 address: the mixed notation, six groups
 /// of four hexadecimal digits and a dotted IPv4 address, written out in full.
 pub const MAX_ADDRESS_LEN: usize = 45;
@@ -154,18 +195,27 @@ pub struct Publication {
     // use it. The list is a set: the API server rejects a
     // duplicate by itself, and says which one.
     //
-    // A Service or addresses: the two are exclusive, and one of the three
-    // fields is needed. `kubectl apply` without `--server-side` removes a
-    // field by setting it to `null`: the API server treats a null value as an
-    // absent field in a rule. A rule does not compare a string with `null`:
-    // the API server refuses to compile that.
+    // A Service, addresses or routes: the four are exclusive, and one of the
+    // four fields is needed. `kubectl apply` without `--server-side` removes
+    // a field by setting it to `null`: the API server treats a null value as
+    // an absent field in a rule. A rule does not compare a string with
+    // `null`: the API server refuses to compile that.
     validation = Rule::new(
         "(has(self.spec.serviceRef) ? 1 : 0) \
          + (has(self.spec.address) ? 1 : 0) \
-         + (has(self.spec.addresses) ? 1 : 0) == 1"
+         + (has(self.spec.addresses) ? 1 : 0) \
+         + (has(self.spec.routes) ? 1 : 0) == 1"
     )
-    .message("exactly one of spec.serviceRef, spec.address and spec.addresses is required")
+    .message("exactly one of spec.serviceRef, spec.address, spec.addresses and spec.routes is required")
     .reason(Reason::FieldValueRequired),
+    // The routes are a map by name: the API server refuses a name twice by
+    // itself. A port leads to one Service: no two routes share one.
+    validation = Rule::new(
+        "!has(self.spec.routes) \
+         || self.spec.routes.all(a, self.spec.routes.all(b, a.name == b.name || a.port != b.port))"
+    )
+    .message("no two routes of spec.routes share a port")
+    .reason(Reason::FieldValueInvalid),
     // Addresses publish inside only.
     validation = Rule::new(
         "(!has(self.spec.address) && !has(self.spec.addresses)) \
@@ -184,24 +234,34 @@ pub struct Publication {
     .reason(Reason::FieldValueInvalid),
 )]
 pub struct ExposureSpec {
-    /// The Service to publish. Exactly one of `serviceRef`, `address` and
-    /// `addresses`.
+    /// The Service to publish over HTTPS. Exactly one of `serviceRef`,
+    /// `address`, `addresses` and `routes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_ref: Option<ServiceRef>,
     /// An address the names resolve to, in the cluster or out of it: DNS
     /// records only, no Service to look for, no route. IPv4 or IPv6. Exactly
-    /// one of `serviceRef`, `address` and `addresses`; `external` stays off
-    /// with it.
+    /// one of `serviceRef`, `address`, `addresses` and `routes`; `external`
+    /// stays off with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<SpecAddress>,
     /// Several addresses the names resolve to, each as `address`: an `A`
     /// record for every IPv4 address of the list and an `AAAA` record for
     /// every IPv6 one, at each hostname of the publication. Unique, at most
-    /// 32. Exactly one of `serviceRef`, `address` and `addresses`; `external`
-    /// stays off with it.
+    /// 32. Exactly one of `serviceRef`, `address`, `addresses` and `routes`;
+    /// `external` stays off with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = MAX_ADDRESSES), extend("x-kubernetes-list-type" = "set"))]
     pub addresses: Option<Vec<SpecAddress>>,
+    /// Several routes, one per port: HTTPS and TCP, each behind its own
+    /// Service. Unique by `name`, at most 32, and no two on one port. Exactly
+    /// one of `serviceRef`, `address`, `addresses` and `routes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = MAX_ROUTES),
+        extend("x-kubernetes-list-type" = "map"),
+        extend("x-kubernetes-list-map-keys" = ["name"])
+    )]
+    pub routes: Option<Vec<SpecRoute>>,
     /// Inside: the internal entry point and the internal address.
     #[serde(default, deserialize_with = "null_is_absent")]
     pub internal: Publication,
@@ -252,6 +312,24 @@ impl PublishedName {
     }
 }
 
+/// One route of `spec.routes`: whether it is delivered, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteStatus {
+    /// The name of the route, as in the spec.
+    pub name: String,
+    /// `HTTPS` or `TCP`, as in the spec.
+    pub protocol: Protocol,
+    /// The port of the route, as in the spec.
+    pub port: i32,
+    /// Whether the route is delivered.
+    pub ready: bool,
+    /// The reason. A fixed set, the reasons of the conditions.
+    pub reason: String,
+    /// What was found.
+    pub message: String,
+}
+
 /// The status of an Exposure. Written by HOMIE, read by people and tooling.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -265,6 +343,15 @@ pub struct ExposureStatus {
     /// What the providers have records for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published: Vec<PublishedName>,
+    /// One line per route of `spec.routes`, in the order of the spec. Empty
+    /// for every other Exposure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        length(max = MAX_ROUTES),
+        extend("x-kubernetes-list-type" = "map"),
+        extend("x-kubernetes-list-map-keys" = ["name"])
+    )]
+    pub routes: Vec<RouteStatus>,
     /// Always the same seven, in a fixed order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<Condition>,

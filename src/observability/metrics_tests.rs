@@ -197,6 +197,7 @@ fn exposure(internal: &[&str], external: bool, published: &[&str]) -> Exposure {
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: publication(internal),
             external: if external {
                 publication(&["public.example.com"])

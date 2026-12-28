@@ -37,6 +37,7 @@ fn with_target(
             service_ref: target.0,
             address: target.1,
             addresses: None,
+            routes: None,
             internal,
             external,
         },

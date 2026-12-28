@@ -13,6 +13,7 @@ fn exposure(finalizers: &[&str]) -> Exposure {
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: Publication {
                 enabled: true,
                 hostnames: vec![SpecHostname::new("git.example.com")],

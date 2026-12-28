@@ -9,7 +9,7 @@
 
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 
-use crate::api::{ExposureStatus, PublishedName};
+use crate::api::{ExposureStatus, PublishedName, RouteStatus};
 
 /// The reasons of the conditions. A fixed set, for tooling.
 pub mod reason {
@@ -30,6 +30,8 @@ pub mod reason {
     pub const PORT_NOT_FOUND: &str = "PortNotFound";
     /// A hostname is claimed by another Exposure or by a foreign route.
     pub const HOSTNAME_CONFLICT: &str = "HostnameConflict";
+    /// A TCP port is claimed by another Exposure or by a foreign route.
+    pub const PORT_CONFLICT: &str = "PortConflict";
     /// A route of that name exists that was not made by HOMIE.
     pub const OBJECT_NAME_CONFLICT: &str = "ObjectNameConflict";
     /// `external.enabled` without a public DNS provider.
@@ -125,11 +127,13 @@ impl PartState {
         matches!(self, Self::NotConfigured(_) | Self::Failed { .. })
     }
 
-    fn status(&self) -> &'static str {
+    /// The status of the condition: `True` when delivered.
+    pub fn status(&self) -> &'static str {
         if self.is_ready() { "True" } else { "False" }
     }
 
-    fn reason(&self) -> &'static str {
+    /// The reason of the condition.
+    pub fn reason(&self) -> &'static str {
         match self {
             Self::Disabled => reason::DISABLED,
             Self::Off(_) => reason::PROVIDER_OFF,
@@ -139,7 +143,8 @@ impl PartState {
         }
     }
 
-    fn message(&self) -> String {
+    /// The message of the condition.
+    pub fn message(&self) -> String {
         match self {
             Self::Disabled => "not requested by the spec".to_owned(),
             Self::Off(message) | Self::NotApplicable(message) | Self::NotConfigured(message) => {
@@ -215,6 +220,24 @@ pub fn degraded(parts: &Parts) -> bool {
     parts.parts().iter().any(|(_, part)| part.is_degraded())
 }
 
+/// What the routes of `spec.routes` come to for the route condition: the
+/// first that is not delivered says why, as the parts do for `Ready`. When
+/// every one is delivered, the first says what it found.
+pub fn routes(states: &[PartState]) -> PartState {
+    match states.iter().find(|state| !state.is_ready()) {
+        Some(undelivered) => PartState::failed(undelivered.reason(), undelivered.message()),
+        None => states.first().map_or(
+            PartState::failed(reason::FAILED, "the spec lists no route"),
+            |first| {
+                PartState::ready(
+                    reason::ALL_READY,
+                    format!("every route is ready: {}", first.message()),
+                )
+            },
+        ),
+    }
+}
+
 /// The seven conditions, in a fixed order. A condition keeps the time of its
 /// last change while its status does not change.
 pub fn conditions(parts: &Parts, previous: &[Condition], now: Time) -> Vec<Condition> {
@@ -287,11 +310,13 @@ fn condition(
 }
 
 /// The status as it is written. `published` is what this pass found: what the
-/// providers have records for.
+/// providers have records for. `routes` is one line per route of
+/// `spec.routes`; empty for every other Exposure.
 pub fn status(
     generation: i64,
     parts: &Parts,
     published: Vec<PublishedName>,
+    routes: Vec<RouteStatus>,
     previous: Option<&ExposureStatus>,
     now: Time,
 ) -> ExposureStatus {
@@ -310,6 +335,7 @@ pub fn status(
         internal: enabled(&parts.internal_route),
         external: enabled(&parts.external_route),
         published,
+        routes,
         conditions: conditions(parts, previous_conditions, now),
     }
 }

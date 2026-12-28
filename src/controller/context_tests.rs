@@ -20,14 +20,18 @@ fn context() -> (Context, Writer<DynamicObject>) {
     ))
     .expect("a client");
     let resource = route::kube::api_resource();
+    let tcp_resource = route::kube::tcp_api_resource();
     let routes = Writer::<DynamicObject>::new(resource.clone());
     let reader = routes.as_reader();
+    let tcp_reader = Writer::<DynamicObject>::new(tcp_resource.clone()).as_reader();
     let context = Context::new(
         config,
         client,
         resource,
+        tcp_resource,
         Writer::<Exposure>::new(()).as_reader(),
         reader,
+        tcp_reader,
         Writer::<k8s_openapi::api::core::v1::Service>::new(()).as_reader(),
         None,
         Vec::new(),

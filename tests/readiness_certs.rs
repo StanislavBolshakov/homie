@@ -36,6 +36,7 @@ fn config(resolver: SocketAddr, port: u16, ca_files: Vec<PathBuf>) -> ReadinessC
             tcp: 1,
             tls: 1,
             http: 1,
+            endpoints: 5,
         },
         schedule: Schedule::default(),
     }

@@ -3,9 +3,9 @@
 
 use serde_json::{Value, json};
 
-use crate::model::{Hostname, Scope};
-use crate::providers::route::conflicts::claimed_by_foreign;
-use crate::renderer::{LABEL_MANAGED_BY, LABEL_SCOPE, MANAGED_BY};
+use crate::model::{Hostname, Owner, Scope};
+use crate::providers::route::conflicts::{claimed_by_foreign, tcp_taken};
+use crate::renderer::{ANNOTATION_OWNER, LABEL_MANAGED_BY, LABEL_SCOPE, MANAGED_BY};
 
 const HOST: &str = "git.example.com";
 
@@ -144,4 +144,97 @@ fn without_routes_nothing_is_claimed() {
         )
         .is_empty()
     );
+}
+
+fn owner() -> Owner {
+    Owner {
+        cluster: "home-1".to_owned(),
+        namespace: "git".to_owned(),
+        name: "git".to_owned(),
+        uid: "uid-1".to_owned(),
+    }
+}
+
+/// An `IngressRouteTCP` in `namespace`. With an identity, it is one of
+/// HOMIE's, made for that Exposure.
+fn tcp_route(entry_points: Option<Vec<&str>>, identity: Option<&str>, namespace: &str) -> Value {
+    let mut spec = json!({ "routes": [{ "kind": "Rule", "match": "HostSNI(`*`)" }] });
+    if let Some(entry_points) = entry_points {
+        spec["entryPoints"] = json!(entry_points);
+    }
+    let mut route = json!({
+        "apiVersion": "traefik.io/v1alpha1",
+        "kind": "IngressRouteTCP",
+        "metadata": { "name": "x", "namespace": namespace },
+        "spec": spec,
+    });
+    if let Some(identity) = identity {
+        route["metadata"]["labels"] =
+            json!({ LABEL_MANAGED_BY: MANAGED_BY, LABEL_SCOPE: "internal" });
+        route["metadata"]["annotations"] = json!({ ANNOTATION_OWNER: identity });
+    }
+    route
+}
+
+fn taken(entry_point: &str, routes: &[Value]) -> Option<String> {
+    tcp_taken(entry_point, &owner(), routes)
+}
+
+#[test]
+fn a_tcp_route_of_someone_else_on_our_entry_point_takes_it() {
+    let theirs = tcp_route(Some(vec!["ssh"]), None, "tools");
+    assert_eq!(taken("ssh", &[theirs]), Some("tools/x".to_owned()));
+    // Without entry points, a route binds all of them.
+    assert_eq!(
+        taken("ssh", &[tcp_route(None, None, "tools")]),
+        Some("tools/x".to_owned())
+    );
+    // On another entry point, it is not in the way.
+    assert_eq!(
+        taken("ssh", &[tcp_route(Some(vec!["other"]), None, "tools")]),
+        None
+    );
+}
+
+#[test]
+fn an_object_of_homie_is_in_the_way_only_when_it_is_another_exposures() {
+    // The route of another Exposure happens to sit on our entry point.
+    assert_eq!(
+        taken(
+            "ssh",
+            &[tcp_route(
+                Some(vec!["ssh"]),
+                Some("home-1/git/other/uid-2"),
+                "git"
+            )]
+        ),
+        Some("git/x".to_owned())
+    );
+    // Ours, or our predecessor's, is ours to update, not a conflict.
+    assert_eq!(
+        taken(
+            "ssh",
+            &[tcp_route(
+                Some(vec!["ssh"]),
+                Some("home-1/git/git/uid-1"),
+                "git"
+            )]
+        ),
+        None
+    );
+    assert_eq!(
+        taken(
+            "ssh",
+            &[tcp_route(
+                Some(vec!["ssh"]),
+                Some("home-1/git/git/uid-0"),
+                "git"
+            )]
+        ),
+        None
+    );
+    // One of HOMIE's that names nobody is adopted, as anywhere else.
+    let mut unowned = tcp_route(Some(vec!["ssh"]), None, "git");
+    unowned["metadata"]["labels"] = json!({ LABEL_MANAGED_BY: MANAGED_BY });
+    assert_eq!(taken("ssh", &[unowned]), None);
 }

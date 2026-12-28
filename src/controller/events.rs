@@ -39,8 +39,9 @@ pub fn clipped(note: &str) -> String {
 
 /// The reasons of the conditions that are written as a warning when they
 /// turn, and not before: the message of the condition is the note.
-const WARNINGS: [&str; 3] = [
+const WARNINGS: [&str; 4] = [
     reason::HOSTNAME_CONFLICT,
+    reason::PORT_CONFLICT,
     reason::CONFLICTING_RECORD,
     reason::EXTERNAL_UNAVAILABLE,
 ];

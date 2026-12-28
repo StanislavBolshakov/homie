@@ -41,8 +41,10 @@ pub enum ProviderError {
   the reason that the condition shows; a retryable one is `Failed`.
 - The routes are functions: `route::plan` decides, from the rendered object
   and the live one, whether anything has to be sent; `route::conflicts`
-  finds the hostnames a route of someone else answers; `route::reconcile`
-  and `route::remove` send through the Kubernetes API.
+  finds the hostnames a route of someone else answers, and the entry points
+  its TCP routes take; `route::reconcile` and `route::reconcile_route` send
+  through the Kubernetes API, for a publication and for one route of
+  `spec.routes`; `route::remove` deletes.
 - `CoreDNS` and `MikroTik` share one pure planner for DNS records,
   `planner::dns`. They differ in the client and in where the ownership
   marker lives.
@@ -100,7 +102,8 @@ pub enum Scope { Internal, External }
 
 pub struct Owner { cluster, namespace, name, uid: String }         // marker identity
 pub struct Publication { scope: Scope, hostnames: Vec<Hostname> }  // from the spec
-pub enum Target { Service(Service), Addresses(Vec<IpAddr>) }        // what the names lead to
+pub enum Target { Service(Service), Addresses(Vec<IpAddr>), Routes(Vec<Route>) }  // what the names lead to
+pub struct Route { name, protocol: Protocol, port: u16, service: Service }  // one route of `spec.routes`
 pub struct ExposureModel { owner: Owner, target: Target, publications: Vec<Publication> }
 pub struct PublishedName { scope: String, hostname: String }       // of the status
 ```
@@ -154,8 +157,9 @@ spec:
 - Apply is server-side apply with the field manager `homie`, forced. An
   identical object changes nothing in the API server.
 - Observe reads the live object from the API server: one `GET` per
-  publication and per pass, for a publication that is off too, because a
-  route that was there must go. The live object decides what is sent, never
+  publication and per pass, for a publication that is off too, and one per
+  route of `spec.routes`, because a route that was there must go. The live
+  object decides what is sent, never
   a cache: nothing is applied over an object that is not ours, whatever a
   cache has or has not seen yet.
 - The cache of all `IngressRoute` objects, fed by a watch of its own, serves
@@ -169,11 +173,61 @@ spec:
 - A route of that name that exists without the label
   `app.kubernetes.io/managed-by: homie` is foreign: `ObjectNameConflict`,
   and it is not touched.
-- Cleanup deletes the two objects by name, each only when it carries the
-  label. The owner reference lets Kubernetes collect them as well. The
-  delete names the object that was read: one that went away since is as good
-  as removed, and one that changed is read again by the next pass, after the
-  retry backoff.
+- Cleanup deletes the objects by name, the two of a publication or one per
+  route of `spec.routes`, each only when it carries the label and names
+  this Exposure in its owner annotation. The owner reference lets
+  Kubernetes collect them as well. The delete names the object that was
+  read: one that went away since is as good as removed, and one that
+  changed is read again by the next pass, after the retry backoff.
+
+An Exposure with several routes
+([ADR 0008](../adr/0008-an-exposure-may-list-several-routes.md)) has one
+object per route, named `<name>-<route>-<internal|external>`, each with its
+own entry point and its own Service. An HTTPS route is an `IngressRoute`
+like the one above, on the HTTPS entry point of the publication. A TCP route
+is an `IngressRouteTCP`, on the entry point that `routes.tcp` of the
+configuration lists for its port:
+
+```yaml
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: git-ssh-internal
+  namespace: git
+  labels:
+    app.kubernetes.io/managed-by: homie
+    homie.twistedminds.ru/scope: internal
+  annotations:
+    homie.twistedminds.ru/owner: home-1/git/git/5d5a…
+  ownerReferences: [… Exposure git, controller: true, blockOwnerDeletion: true]
+spec:
+  entryPoints: [ssh]
+  routes:
+    - kind: Rule
+      match: HostSNI(`*`)
+      services:
+        - { kind: Service, name: forgejo-ssh, port: 22 }
+```
+
+- No `tls`: the entry point passes the connection through and terminates
+  nothing. The rule takes every connection of the entry point: a plain
+  connection offers no name to tell routes apart by.
+- The entry point of a route is chosen from its protocol, its port and the
+  scope: the HTTPS entry point of the scope for an HTTPS route on the port
+  of the HTTPS entry points (`readiness.port`, 443 without a check), and
+  the TCP entry point of the scope listed for the port otherwise. No entry
+  point serves the port: `NotConfigured`, nothing is made for the route,
+  and the others are published.
+- A TCP entry point listens on one port, and every route on it is that
+  port. A TCP route of someone else on the entry point, HOMIE's for another
+  Exposure as much as a foreign one, is a `PortConflict` for the route, and
+  the object of before goes ([04, section 3](04-ownership.md)). An
+  `IngressRoute` of HTTP bound to that entry point is not examined.
+- The cache of all `IngressRouteTCP` objects, fed by a watch of its own,
+  serves the conflicts of the TCP ports and wakes the Exposures a changed
+  TCP route concerns. The check of a TCP route reads the EndpointSlices of
+  its Service, with a right to read and nothing more
+  ([06](06-readiness.md)).
 
 | `routes.tls` of the configuration | `spec.tls` of the route |
 |---|---|
@@ -189,7 +243,8 @@ of the configuration, not a route without the TLS it should have.
 ACME stays with Traefik. HOMIE writes no certificate and no ACME TXT record.
 
 **Prerequisite in the cluster:** Traefik with the CRD provider, the two entry
-points, and the `traefik.io` CRDs installed.
+points, the `traefik.io` CRDs installed, and an entry point of its own for
+every TCP port the site serves, listed in `routes.tcp` of the configuration.
 
 ## 3. CoreDNS
 
@@ -220,9 +275,11 @@ home.example.com:1053 {
 - Records per internal hostname: a record for every address of the target,
   with the configured TTL, and
   `TXT "homie/owner=<cluster>/<namespace>/<name>/<uid>"`. For an Exposure
-  that names a Service that is one record, `A` with the internal VIP. For one
-  that names addresses it is an `A` record for each IPv4 address and an
-  `AAAA` record for each IPv6 one: every name resolves to all of them
+  that names a Service that is one record, `A` with the internal VIP, and
+  for one that names several routes the same one: the routes share the
+  names. For one that names addresses it is an `A` record for each IPv4
+  address and an `AAAA` record for each IPv6 one: every name resolves to
+  all of them
   ([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md),
   [ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md)).
 - The zone is the longest configured zone that contains the hostname. No
@@ -291,8 +348,8 @@ to skip the verification of a certificate, so the provider stays off until
 HTTPS works.
 
 A record is `type: A` or `AAAA`, by the family of the address (the internal
-VIP for a Service; each of `spec.address` or `spec.addresses` for an Exposure
-that names addresses), `name`, `address`, `ttl`, `disabled: "false"`, and
+VIP for a Service or for several routes; each of `spec.address` or
+`spec.addresses` for an Exposure that names addresses), `name`, `address`, `ttl`, `disabled: "false"`, and
 `comment` with the same marker as the TXT record of CoreDNS.
 
 | Operation | Request |

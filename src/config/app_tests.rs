@@ -1,7 +1,7 @@
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use crate::config::{Config, ConfigError, DnsError, MAX_CLUSTER_ID, RoutesConfig};
+use crate::config::{Config, ConfigError, DnsError, MAX_CLUSTER_ID, RoutesConfig, RoutesError};
 
 fn parse(yaml: &str) -> Config {
     serde_saphyr::from_str(yaml).expect("the configuration parses")
@@ -39,6 +39,7 @@ fn example() -> Config {
                 internal: Some(crate::config::TlsMode::resolver("internal-ca")),
                 external: None,
             },
+            tcp: Default::default(),
         },
         readiness: None,
         log: crate::config::LogConfig::default(),
@@ -279,4 +280,34 @@ fn the_fallback_of_the_timeouts_is_the_serde_default() {
     assert_eq!(coredns.coredns_timeout(), config.coredns_timeout());
     let mikrotik = parse(&format!("{BASE}{MIKROTIK_SECTION}"));
     assert_eq!(mikrotik.mikrotik_timeout(), config.mikrotik_timeout());
+}
+
+#[test]
+fn the_https_port_is_the_one_the_active_check_connects_to() {
+    // 443 when no check is configured, as the check itself would assume.
+    assert_eq!(parse(BASE).https_port(), 443);
+    let other = parse(&format!(
+        "{BASE}readiness: {{ resolver: 192.0.2.53:53, port: 8443 }}\n"
+    ));
+    assert_eq!(other.https_port(), 8443);
+}
+
+#[test]
+fn no_tcp_entry_point_listens_on_the_https_port() {
+    let routes = "routes: { entryPoints: { internal: private, external: public }, tcp: { internal: [{ port: 443, entryPoint: ssh }] } }\n";
+    let yaml = format!("clusterId: home-1\ninternalVip: 192.0.2.10\n{routes}");
+    assert_eq!(
+        parse(&yaml).validate().unwrap_err().to_string(),
+        ConfigError::Routes(RoutesError::HttpsPort(443)).to_string()
+    );
+    // With the check on another port, 443 is a port like any other.
+    let yaml = format!("{yaml}readiness: {{ resolver: 192.0.2.53:53, port: 8443 }}\n");
+    parse(&yaml).validate().expect("valid");
+    // The section of the routes is validated as a whole, on the file.
+    let routes = "routes: { entryPoints: { internal: private, external: public }, tcp: { internal: [{ port: 22, entryPoint: private }] } }\n";
+    let yaml = format!("clusterId: home-1\ninternalVip: 192.0.2.10\n{routes}");
+    assert_eq!(
+        parse(&yaml).validate().unwrap_err().to_string(),
+        ConfigError::Routes(RoutesError::TcpOnHttpsEntryPoint("private".to_owned())).to_string()
+    );
 }

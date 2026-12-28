@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use kube::core::ApiResource;
+
 use crate::api::Exposure;
 use crate::api::PartState;
 use crate::api::conditions::reason;
@@ -19,6 +21,7 @@ use crate::observability::metrics::{self, Ended, Operation, Provider};
 use crate::planner::conflicts as neighbours;
 use crate::providers::ProviderError;
 use crate::providers::route::{self, Removed, conflicts, plan::Change};
+use crate::renderer::traefik;
 
 /// What the route part says of an Exposure that names an address.
 pub const NO_ROUTE: &str =
@@ -190,7 +193,24 @@ pub async fn withdraw(
     owner: &Owner,
     scope: Scope,
 ) -> Result<Removed, ProviderError> {
-    let work = route::remove(&ctx.client, &ctx.routes, owner, scope);
+    withdraw_named(
+        ctx,
+        &ctx.routes,
+        owner,
+        &traefik::object_name(&owner.name, scope),
+    )
+    .await
+}
+
+/// Removes the object of one name on one kind of route, when it is the
+/// Exposure's own.
+pub async fn withdraw_named(
+    ctx: &Context,
+    resource: &ApiResource,
+    owner: &Owner,
+    name: &str,
+) -> Result<Removed, ProviderError> {
+    let work = route::remove_named(&ctx.client, resource, owner, name);
     metrics::timed(
         Provider::Traefik,
         Operation::RouteRemoval,
@@ -213,7 +233,7 @@ pub fn not_ours(error: &ProviderError) -> bool {
 }
 
 /// The hostnames of the publication that someone older publishes.
-fn claimed(
+pub fn claimed(
     ctx: &Context,
     exposure: &Exposure,
     publication: &Publication,

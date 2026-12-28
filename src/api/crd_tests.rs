@@ -184,7 +184,7 @@ fn a_hostname_follows_one_pattern_in_the_crd() {
 }
 
 #[test]
-fn five_cel_rules_guard_the_publications_the_target_and_the_addresses() {
+fn six_cel_rules_guard_the_publications_the_target_the_addresses_and_the_routes() {
     let crd = crd();
     let rules = pointer(
         &crd,
@@ -212,11 +212,16 @@ fn five_cel_rules_guard_the_publications_the_target_and_the_addresses() {
             "(!has(self.spec.internal) || !self.spec.internal.enabled || (has(self.spec.internal.hostnames) && self.spec.internal.hostnames.size() >= 1)) && (!has(self.spec.external) || !self.spec.external.enabled || (has(self.spec.external.hostnames) && self.spec.external.hostnames.size() >= 1))".to_owned(),
             "FieldValueRequired".to_owned(),
         ),
-        // A Service or addresses: they are exclusive, and one field is
-        // needed. A field that is there as `null` counts as one that is not.
+        // A Service, addresses or routes: they are exclusive, and one field
+        // is needed. A field that is there as `null` counts as one that is not.
         (
-            "(has(self.spec.serviceRef) ? 1 : 0) + (has(self.spec.address) ? 1 : 0) + (has(self.spec.addresses) ? 1 : 0) == 1".to_owned(),
+            "(has(self.spec.serviceRef) ? 1 : 0) + (has(self.spec.address) ? 1 : 0) + (has(self.spec.addresses) ? 1 : 0) + (has(self.spec.routes) ? 1 : 0) == 1".to_owned(),
             "FieldValueRequired".to_owned(),
+        ),
+        // A port of the routes leads to one Service.
+        (
+            "!has(self.spec.routes) || self.spec.routes.all(a, self.spec.routes.all(b, a.name == b.name || a.port != b.port))".to_owned(),
+            "FieldValueInvalid".to_owned(),
         ),
         // Addresses publish inside only.
         (
@@ -229,12 +234,14 @@ fn five_cel_rules_guard_the_publications_the_target_and_the_addresses() {
             "FieldValueInvalid".to_owned(),
         ),
     ]);
-    let [_, _, target, inside_only, is_ip] = rules.as_slice() else {
-        panic!("five rules: {rules:?}")
+    // The schema sorts the rules by their reason; the code lists them in
+    // the order of the spec.
+    let [_, _, target, one_port, inside_only, is_ip] = rules.as_slice() else {
+        panic!("six rules: {rules:?}")
     };
     assert_eq!(
         target["message"],
-        "exactly one of spec.serviceRef, spec.address and spec.addresses is required"
+        "exactly one of spec.serviceRef, spec.address, spec.addresses and spec.routes is required"
     );
     assert_eq!(
         inside_only["message"],
@@ -244,9 +251,89 @@ fn five_cel_rules_guard_the_publications_the_target_and_the_addresses() {
         is_ip["message"],
         "every address of the spec is an IPv4 or an IPv6 address, and nothing else: no prefix, no zone, no port"
     );
+    assert_eq!(
+        one_port["message"],
+        "no two routes of spec.routes share a port"
+    );
     for rule in rules {
         assert!(!rule["message"].as_str().unwrap().is_empty(), "{rule}");
     }
+}
+
+#[test]
+fn the_routes_are_a_bounded_map_by_name_and_no_two_share_a_port() {
+    let crd = crd();
+    let spec = spec_schema(&crd);
+    // Absent by default, and nothing of the list is required: an Exposure
+    // that names a Service has none.
+    assert!(spec.get("required").is_none(), "{spec:#}");
+    let routes = pointer(spec, "/properties/routes");
+    assert_eq!(pointer(routes, "/type"), "array");
+    assert_eq!(number(pointer(routes, "/minItems")), 1.0);
+    assert_eq!(
+        number(pointer(routes, "/maxItems")),
+        crate::api::MAX_ROUTES as f64
+    );
+    // A map by name: the API server rejects a name twice, and a list merged
+    // by `kubectl apply` keeps a route it does not name.
+    assert_eq!(pointer(routes, "/x-kubernetes-list-type"), "map");
+    assert_eq!(
+        pointer(routes, "/x-kubernetes-list-map-keys"),
+        &json!(["name"])
+    );
+    let item = pointer(routes, "/items/properties");
+    // The name is a DNS label, as the name of a Service is.
+    let name = pointer(item, "/name");
+    assert_eq!(pointer(name, "/pattern"), crate::api::SERVICE_NAME_PATTERN);
+    assert_eq!(number(pointer(name, "/minLength")), 1.0);
+    assert_eq!(number(pointer(name, "/maxLength")), 63.0);
+    // Two protocols, spelled as the spec spells them.
+    let protocol = pointer(item, "/protocol");
+    assert_eq!(pointer(protocol, "/type"), "string");
+    assert_eq!(pointer(protocol, "/enum"), &json!(["HTTPS", "TCP"]));
+    let port = pointer(item, "/port");
+    assert_eq!(number(pointer(port, "/minimum")), 1.0);
+    assert_eq!(number(pointer(port, "/maximum")), 65535.0);
+    // The Service behind a route is what `spec.serviceRef` is.
+    let service = pointer(item, "/serviceRef");
+    let shorthand = pointer(spec, "/properties/serviceRef");
+    for part in ["/type", "/required", "/properties"] {
+        assert_eq!(pointer(service, part), pointer(shorthand, part), "{part}");
+    }
+    // Nothing of a route is optional. The schema sorts the names.
+    assert_eq!(
+        pointer(routes, "/items/required"),
+        &json!(["name", "port", "protocol", "serviceRef"])
+    );
+}
+
+#[test]
+fn the_status_holds_a_line_per_route() {
+    let crd = crd();
+    let routes = pointer(
+        &crd,
+        "/spec/versions/0/schema/openAPIV3Schema/properties/status/properties/routes",
+    );
+    assert_eq!(pointer(routes, "/type"), "array");
+    assert_eq!(pointer(routes, "/x-kubernetes-list-type"), "map");
+    assert_eq!(
+        pointer(routes, "/x-kubernetes-list-map-keys"),
+        &json!(["name"])
+    );
+    assert_eq!(
+        number(pointer(routes, "/maxItems")),
+        crate::api::MAX_ROUTES as f64
+    );
+    let line = pointer(routes, "/items/required");
+    assert_eq!(
+        line,
+        &json!(["message", "name", "port", "protocol", "ready", "reason"])
+    );
+    assert_eq!(pointer(routes, "/items/properties/ready/type"), "boolean");
+    assert_eq!(
+        pointer(routes, "/items/properties/protocol/enum"),
+        &json!(["HTTPS", "TCP"])
+    );
 }
 
 #[test]

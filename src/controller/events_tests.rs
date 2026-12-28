@@ -21,7 +21,7 @@ fn failing(part: impl FnOnce(&mut Parts)) -> Parts {
 }
 
 fn status(parts: &Parts, previous: Option<&ExposureStatus>) -> ExposureStatus {
-    conditions::status(1, parts, Vec::new(), previous, status::now())
+    conditions::status(1, parts, Vec::new(), Vec::new(), previous, status::now())
 }
 
 #[test]
@@ -166,6 +166,7 @@ async fn an_emitter_that_is_off_writes_nothing_and_one_that_is_on_is_ready() {
             }),
             address: None,
             addresses: None,
+            routes: None,
             internal: Publication {
                 enabled: true,
                 hostnames: vec![SpecHostname::new("git.example.com")],

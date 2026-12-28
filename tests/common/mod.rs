@@ -9,6 +9,7 @@ pub mod address;
 pub mod certs;
 pub mod coredns;
 pub mod fake_api;
+pub mod fake_serve;
 pub mod mikrotik;
 pub mod pass;
 pub mod records;

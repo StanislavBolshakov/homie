@@ -133,6 +133,20 @@ impl Config {
         if let Some(readiness) = &self.readiness {
             readiness.validate().map_err(ConfigError::Readiness)?;
         }
+        // The HTTPS entry points own their port: no TCP entry point can
+        // listen there too.
+        let https_port = self.https_port();
+        for scope in [crate::model::Scope::Internal, crate::model::Scope::External] {
+            if self
+                .routes
+                .tcp
+                .get(scope)
+                .iter()
+                .any(|entry| entry.port == https_port)
+            {
+                return Err(ConfigError::Routes(RoutesError::HttpsPort(https_port)));
+            }
+        }
         self.dns.validate().map_err(ConfigError::Dns)?;
         if let Some(coredns) = &self.coredns {
             coredns.validate().map_err(ConfigError::CoreDns)?;
@@ -141,6 +155,15 @@ impl Config {
             mikrotik.validate().map_err(ConfigError::MikroTik)?;
         }
         Ok(())
+    }
+
+    /// The port the HTTPS entry points listen on: the one the active check
+    /// connects to, and [`DEFAULT_PORT`](crate::config::DEFAULT_PORT) when
+    /// no check is configured.
+    pub fn https_port(&self) -> u16 {
+        self.readiness
+            .as_ref()
+            .map_or(crate::config::DEFAULT_PORT, |readiness| readiness.port)
     }
 
     /// How long to wait for CoreDNS.

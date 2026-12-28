@@ -68,9 +68,43 @@ spec:
 
 HOMIE automatically creates the internal Traefik route, synchronizes DNS records across configured providers, detects configuration drift, and reports publication status.
 
-When active readiness checks are enabled, HOMIE also verifies that the service actually responds over HTTPS.
+When active readiness checks are enabled, HOMIE also verifies that the service actually responds over HTTPS — or accepts the connection, for a route over TCP.
 
 Your application does not need to know which DNS server, router, ingress implementation, or network address your infrastructure uses.
+
+## One name, several protocols
+
+A service often speaks more than HTTPS. An `Exposure` may list several routes, each behind its own Service, under one name:
+
+```yaml
+apiVersion: homie.twistedminds.ru/v1alpha1
+kind: Exposure
+metadata:
+  name: git
+  namespace: git
+spec:
+  routes:
+    - name: web
+      protocol: HTTPS
+      port: 443
+      serviceRef:
+        name: forgejo
+        port: 3000
+    - name: ssh
+      protocol: TCP
+      port: 22
+      serviceRef:
+        name: forgejo-ssh
+        port: 22
+  internal:
+    enabled: true
+    hostnames:
+      - git.home.example.com
+  external:
+    enabled: false
+```
+
+HOMIE creates one Traefik route per protocol: an `IngressRoute` for HTTPS and an `IngressRouteTCP` for TCP, each on the entry point the site names for its port (`routes.tcp` of the configuration). The DNS record is written once. Every route has its own readiness check and its own line in `status.routes`; a route that fails leaves the others published.
 
 ## Not everything runs in Kubernetes
 
@@ -94,7 +128,7 @@ spec:
 
 | Integration | Capability |
 |---|---|
-| Traefik | Declarative service routing |
+| Traefik | Declarative routing over HTTPS and TCP |
 | CoreDNS | Secure dynamic DNS updates via RFC 2136 and TSIG |
 | MikroTik | DNS synchronization via HTTPS REST API |
 | Flux CD | GitOps-native deployment and configuration |
@@ -105,7 +139,7 @@ The provider architecture is designed to accommodate additional infrastructure s
 ## Requirements
 
 - Kubernetes 1.33 or newer. HOMIE is tested on k3s 1.37; the Kubernetes client it is built on is tested against 1.33 and newer.
-- Traefik 3 with its `traefik.io` CRDs.
+- Traefik 3 with its `traefik.io` CRDs; an entry point of its own for every port published over TCP.
 - For the DNS records: CoreDNS with RFC 2136 updates and TSIG, a MikroTik router with its REST API over HTTPS, or both.
 
 ## Safe by design

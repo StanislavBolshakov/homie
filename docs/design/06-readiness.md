@@ -34,7 +34,8 @@ is the error of the check.
 | | | | | The answer is not HTTP | `HttpFailed` |
 
 - Every stage has its own bound. A check is over within the sum of the four,
-  whatever the network does: a stalled socket cannot hold a worker.
+  of three for a TCP route, whatever the network does: a stalled socket
+  cannot hold a worker.
 - The address of stage 2 is the expected one, `internalVip`. Stage 1 makes
   sure the name points there.
 - The name resolution is one query over TCP, without recursion. The
@@ -44,6 +45,20 @@ is the error of the check.
   is a DNS problem, reported as one, not as a broken route.
 - With `insecureTLS` (section 5) the defects of the certificate are not
   reported: they are not looked at.
+
+A route over TCP
+([ADR 0008](../adr/0008-an-exposure-may-list-several-routes.md)) has no TLS
+and no HTTP to ask. Stages 1 and 2 run for it as they are, on the port of
+the route, and one stage stands in for the two others:
+
+| # | Stage | What is asked | Bound by | Failure | Reason |
+|---|---|---|---|---|---|
+| 3 | Endpoints | The Service behind the route has an endpoint that is ready, counted over its EndpointSlices | `timeouts.endpoints` | No endpoint, or none that is ready | `NoReadyEndpoints` |
+| | | | | The EndpointSlices could not be read, or not in time | `EndpointsUnavailable` |
+
+When it passes, the reason is `Connected`, and the message says how many
+endpoints are ready. An endpoint is ready unless its slice says it is not:
+a `ready` that is absent counts as `true`, as the API defines it.
 
 ## 2. What an answer means
 
@@ -77,7 +92,8 @@ and the check refuses it:
 A failing route is not polled. A watch event wakes the reconciliation of an
 Exposure; the check of a route it just checked waits for the minimum interval.
 The failures are counted per generation of the Exposure: a change of the spec
-starts the count again.
+starts the count again. Every route of `spec.routes` has a schedule of its
+own.
 The backoff has no jitter: the routes are few, and the checks are already
 spread by the events that caused them.
 
@@ -99,7 +115,7 @@ readiness:                       # absent: no active check
   port: 443                      # the port of the entry points
   caFiles: []                    # more CAs to trust, on top of the system store
   insecureTLS: false             # off. On: every certificate is accepted (section 5)
-  timeouts: { dns: 5, tcp: 5, tls: 10, http: 10 }
+  timeouts: { dns: 5, tcp: 5, tls: 10, http: 10, endpoints: 5 }
   schedule: { interval: 300, minInterval: 30, backoff: 5, maxBackoff: 120 }
 ```
 
@@ -163,8 +179,8 @@ Decided on 2026-12-25, wired the same day.
    before that asks nothing: the last answer stands. So no route is polled.
 
 What the schedule remembers lives in the memory of the process, per Exposure
-and publication. After a restart every route is checked once, as soon as the
-controller sees it.
+and publication, and per route of `spec.routes`. After a restart every route
+is checked once, as soon as the controller sees it.
 
 The check **reports**. It does not hold the DNS records back: DNS follows the
 route object, as in [01, section 4](01-architecture.md). The reason is the
@@ -172,7 +188,8 @@ failure mode of the alternative: a certificate HOMIE cannot trust would keep
 every name unpublished while the service works for the clients.
 
 The pod reaches the address of the entry point on the port of the check for
-this, and for nothing else ([05, section 4](05-security.md)).
+this, on the port of every TCP route as well, and for nothing else
+([05, section 4](05-security.md)).
 
 ## 7. Limits
 
@@ -186,15 +203,17 @@ this, and for nothing else ([05, section 4](05-security.md)).
 | `insecureTLS` | A site that turns it on gets a `True` it cannot trust. The message of the condition says so |
 | The resolver caches | A name that just changed is seen after the TTL |
 | No warning before a certificate expires | An expired certificate is reported when it is expired: `TlsExpired` |
+| A TCP route is asked for a connection and for the endpoints | An entry point that accepts and an endpoint that is ready are not a protocol that works end to end: a Service that refuses what the client sends is `Connected` |
 
 ## 8. Tests
 
 | Level | What | Where |
 |---|---|---|
-| Unit | What an answer means; the backoff; when a check is due and when the next one is; the classification of the errors of `rustls` (`Expired`, `NotValidYet`, `UnknownIssuer`, `NotValidForName`, with and without the context of the check); the stage and the reason of a failure; what a report says with and without its certificate verified | `src/readiness/*_tests.rs` |
+| Unit | What an answer means; the backoff; when a check is due and when the next one is; the classification of the errors of `rustls` (`Expired`, `NotValidYet`, `UnknownIssuer`, `NotValidForName`, with and without the context of the check); the stage and the reason of a failure; what a report says with and without its certificate verified; the endpoints of a TCP route: none, none ready, one ready across several slices | `src/readiness/*_tests.rs` |
 | Integration | The check against a DNS server and TLS servers of the test process, with certificates of a private CA made by `openssl`: served, redirect, login, the 404 of Traefik, a 404 of a Service, a 5xx, an untrusted CA, another name on the certificate, `NXDOMAIN`, a wrong address, a stalled DNS server, a closed port, a stalled handshake, plain HTTP on the port, a stalled answer, a broken file of `caFiles`; with `insecureTLS`, the untrusted CA and the other name pass and the report says so, and a port without TLS still fails; the certificate and the trust store in `tests/readiness_certs.rs` | `tests/readiness_probe.rs` |
 | Integration | The check inside a pass of the controller, against the same servers and a stand-in for the API server: a route that answers is `Served` and checked again after the interval; the 404 of Traefik is `Unrouted`; `NXDOMAIN` is `DnsNotResolved`, and the next pass asks nothing before `minInterval`; an untrusted certificate is `TlsUntrusted`; with `insecureTLS` the status says that the certificate was not verified | `tests/controller_check.rs` |
 | Integration | The check comes after the records: the resolver answers the name only once the provider wrote it, and a new Exposure is `Ready` on its first pass; when the records failed, the check says `DnsNotResolved` next to the failure of the provider | `tests/controller_records.rs` |
+| Integration | A TCP route inside a pass, against a listener of the test process and a stand-in for the API server with its EndpointSlices: a connection accepted and an endpoint ready is `Connected`; a Service with no endpoint ready is `NoReadyEndpoints`; a port nobody listens on is `TcpRefused`; and the conflicts of a TCP port, with an older Exposure and with a TCP route of someone else | `tests/controller_routes_check.rs` |
 
 ## 9. Before a migration to Gateway API
 
