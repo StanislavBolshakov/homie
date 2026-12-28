@@ -247,7 +247,9 @@ fn a_route_is_rendered_for_a_service_alone() {
     // The controller never asks for one: it takes `records_only` for an
     // address. The panic is the guard of the contract, and says so.
     let mut model = model();
-    model.target = Target::Address(std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 10)));
+    model.target = Target::Addresses(vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+        192, 0, 2, 10,
+    ))]);
     let _ = traefik::render_route(&model, &model.publications[0], &the_example());
 }
 

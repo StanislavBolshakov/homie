@@ -55,7 +55,7 @@ impl Dns {
         &self,
         owner: &Owner,
         hostname: &Hostname,
-        desired: Option<IpAddr>,
+        desired: Option<&[IpAddr]>,
     ) -> Result<(Decision, bool), ProviderError> {
         match self {
             Self::CoreDns(provider) => provider.reconcile(owner, hostname, desired).await,

@@ -92,10 +92,40 @@ fn the_target_is_a_service_or_an_address_and_neither_is_required_alone() {
 
     let address = pointer(spec, "/properties/address");
     assert_eq!(pointer(address, "/type"), "string");
-    // Said, not checked: the API server does not check a `format`. The model parses it.
+    // Said, and said again by a rule: the API server checks no `format`.
     assert_eq!(pointer(address, "/format"), "ip");
     assert_eq!(
         number(pointer(address, "/maxLength")),
+        crate::api::MAX_ADDRESS_LEN as f64
+    );
+}
+
+#[test]
+fn the_addresses_are_a_bounded_set_of_addresses() {
+    let crd = crd();
+    let spec = spec_schema(&crd);
+    // Absent by default, and nothing of the list is required: an Exposure
+    // that names a Service has none.
+    assert!(spec.get("required").is_none(), "{spec:#}");
+    let addresses = pointer(spec, "/properties/addresses");
+    assert_eq!(pointer(addresses, "/type"), "array");
+    assert_eq!(number(pointer(addresses, "/minItems")), 1.0);
+    assert_eq!(
+        number(pointer(addresses, "/maxItems")),
+        crate::api::MAX_ADDRESSES as f64
+    );
+    // Unique elements: the API server rejects a duplicate.
+    assert_eq!(pointer(addresses, "/x-kubernetes-list-type"), "set");
+    // Every element is said to be what `spec.address` is.
+    let item = pointer(addresses, "/items");
+    for of_one in ["/type", "/format"] {
+        assert_eq!(
+            pointer(item, of_one),
+            pointer(spec, &format!("/properties/address{of_one}"))
+        );
+    }
+    assert_eq!(
+        number(pointer(item, "/maxLength")),
         crate::api::MAX_ADDRESS_LEN as f64
     );
 }
@@ -154,7 +184,7 @@ fn a_hostname_follows_one_pattern_in_the_crd() {
 }
 
 #[test]
-fn four_cel_rules_guard_the_publications_and_the_target() {
+fn five_cel_rules_guard_the_publications_the_target_and_the_addresses() {
     let crd = crd();
     let rules = pointer(
         &crd,
@@ -182,22 +212,37 @@ fn four_cel_rules_guard_the_publications_and_the_target() {
             "(!has(self.spec.internal) || !self.spec.internal.enabled || (has(self.spec.internal.hostnames) && self.spec.internal.hostnames.size() >= 1)) && (!has(self.spec.external) || !self.spec.external.enabled || (has(self.spec.external.hostnames) && self.spec.external.hostnames.size() >= 1))".to_owned(),
             "FieldValueRequired".to_owned(),
         ),
-        // A Service or an address: the two are exclusive, and one is needed.
-        // A field that is there as `null` counts as one that is not.
+        // A Service or addresses: they are exclusive, and one field is
+        // needed. A field that is there as `null` counts as one that is not.
         (
-            "has(self.spec.serviceRef) != has(self.spec.address)".to_owned(),
+            "(has(self.spec.serviceRef) ? 1 : 0) + (has(self.spec.address) ? 1 : 0) + (has(self.spec.addresses) ? 1 : 0) == 1".to_owned(),
             "FieldValueRequired".to_owned(),
         ),
-        // An address publishes inside only.
+        // Addresses publish inside only.
         (
-            "!has(self.spec.address) || !(has(self.spec.external) && self.spec.external.enabled)".to_owned(),
+            "(!has(self.spec.address) && !has(self.spec.addresses)) || !(has(self.spec.external) && self.spec.external.enabled)".to_owned(),
             "FieldValueForbidden".to_owned(),
         ),
+        // Every address is an IP address: the API server checks no `format`.
+        (
+            "(!has(self.spec.address) || isIP(self.spec.address)) && (!has(self.spec.addresses) || self.spec.addresses.all(a, isIP(a)))".to_owned(),
+            "FieldValueInvalid".to_owned(),
+        ),
     ]);
-    let last = rules.last().expect("the rule of the address");
+    let [_, _, target, inside_only, is_ip] = rules.as_slice() else {
+        panic!("five rules: {rules:?}")
+    };
     assert_eq!(
-        last["message"],
-        "an Exposure with spec.address publishes inside only: the external publication is not allowed with it"
+        target["message"],
+        "exactly one of spec.serviceRef, spec.address and spec.addresses is required"
+    );
+    assert_eq!(
+        inside_only["message"],
+        "an Exposure with spec.address or spec.addresses publishes inside only: the external publication is not allowed with it"
+    );
+    assert_eq!(
+        is_ip["message"],
+        "every address of the spec is an IPv4 or an IPv6 address, and nothing else: no prefix, no zone, no port"
     );
     for rule in rules {
         assert!(!rule["message"].as_str().unwrap().is_empty(), "{rule}");

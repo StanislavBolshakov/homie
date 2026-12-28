@@ -84,7 +84,10 @@ pub enum Seen {
 
 impl Seen {
     /// From the answer of a provider that was asked for `desired`.
-    pub fn from(desired: Option<IpAddr>, answer: Result<(Decision, bool), ProviderError>) -> Self {
+    pub fn from(
+        desired: Option<&[IpAddr]>,
+        answer: Result<(Decision, bool), ProviderError>,
+    ) -> Self {
         match answer {
             Ok((Decision::InSync, _)) if desired.is_some() => Self::There,
             Ok((Decision::InSync, _)) => Self::Gone,
@@ -119,15 +122,16 @@ impl Seen {
     }
 }
 
-/// What the pass asks of every provider for each name: the address, or
-/// `None` to remove the records. The names are those of the route, those of
-/// the spec and those the status says are published, without doubles.
+/// What the pass asks of every provider for each name: the addresses the
+/// name must resolve to, or `None` to remove the records. The names are
+/// those of the route, those of the spec and those the status says are
+/// published, without doubles.
 pub fn wanted(
     names: &Names,
     spec: &[Hostname],
     previous: &[PublishedName],
-    address: IpAddr,
-) -> Vec<(Hostname, Option<IpAddr>)> {
+    addresses: &[IpAddr],
+) -> Vec<(Hostname, Option<Vec<IpAddr>>)> {
     if names.kept() {
         return Vec::new();
     }
@@ -142,7 +146,7 @@ pub fn wanted(
     }
     if let Names::Follows(set) = names {
         for hostname in set {
-            wanted.insert(hostname.clone(), Some(address));
+            wanted.insert(hostname.clone(), Some(addresses.to_vec()));
         }
     }
     wanted.into_iter().collect()
@@ -212,7 +216,7 @@ const NO_NAME_OF_THIS_PROVIDER: &str =
 /// is nobody's to deliver: every provider that is on says so from then on.
 /// A name that another provider delivers is not the affair of the one that
 /// has no zone for it; a name on its way out has nothing left to deliver.
-pub fn unserved(seen: &mut [BTreeMap<Hostname, Seen>], wanted: &[(Hostname, Option<IpAddr>)]) {
+pub fn unserved(seen: &mut [BTreeMap<Hostname, Seen>], wanted: &[(Hostname, Option<Vec<IpAddr>>)]) {
     if seen.is_empty() {
         return;
     }
@@ -353,8 +357,8 @@ pub struct Records {
 /// Makes the records of the Exposure what they must be, provider by
 /// provider, and sets the conditions of CoreDNS and of MikroTik. The names
 /// resolve to what the target of `model` leads to: the internal VIP for a
-/// Service, or the address the Exposure names. A provider that is off is not
-/// asked, and its part does not count. `asked`: the spec asks for the
+/// Service, or the addresses the Exposure names. A provider that is off is
+/// not asked, and its part does not count. `asked`: the spec asks for the
 /// internal publication; its names need one provider that is on, and with
 /// none the parts say `NotConfigured`.
 pub async fn publish(
@@ -367,7 +371,7 @@ pub async fn publish(
     parts: &mut Parts,
 ) -> Records {
     let owner = &model.owner;
-    let address = model.target.address(ctx.config.internal_vip);
+    let addresses = model.target.addresses(ctx.config.internal_vip);
     parts.coredns = PartState::off(off("CoreDNS"));
     parts.mikrotik = PartState::off(off("MikroTik"));
     if ctx.dns.is_empty() {
@@ -381,19 +385,20 @@ pub async fn publish(
             wrote: BTreeSet::new(),
         };
     }
-    let wanted = wanted(&names, spec, previous, address);
+    let wanted = wanted(&names, spec, previous, &addresses);
     let mut seen = Vec::with_capacity(ctx.dns.len());
     let (mut retry, mut wrote) = (false, BTreeSet::new());
     for provider in &ctx.dns {
         let who = Provider::of(provider);
         let mut answers = BTreeMap::new();
         for (hostname, desired) in &wanted {
-            let work = provider.reconcile(owner, hostname, *desired);
+            let desired = desired.as_deref();
+            let work = provider.reconcile(owner, hostname, desired);
             let answer = metrics::timed(who, Operation::Records, work, Ended::of).await;
             if answer.as_ref().is_ok_and(|(_, changed)| *changed) {
                 wrote.insert(who);
             }
-            answers.insert(hostname.clone(), Seen::from(*desired, answer));
+            answers.insert(hostname.clone(), Seen::from(desired, answer));
         }
         seen.push(answers);
     }

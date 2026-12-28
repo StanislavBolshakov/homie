@@ -191,7 +191,7 @@ async fn against_a_real_coredns_nothing_foreign_is_touched() {
             .reconcile(
                 &owner("uid-1"),
                 &Hostname::parse("git.example.org").unwrap(),
-                Some(std::net::IpAddr::V4(VIP)),
+                Some(&[std::net::IpAddr::V4(VIP)]),
             )
             .await
             .unwrap(),

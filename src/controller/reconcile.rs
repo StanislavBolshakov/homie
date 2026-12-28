@@ -303,7 +303,7 @@ async fn publish_all(
         // An address: no route for the internal publication. The names are
         // those of the publication, and a route that was there goes.
         let outcome = match (&model.target, model.publication(scope)) {
-            (Target::Address(_), Some(publication)) if scope == Scope::Internal => {
+            (Target::Addresses(_), Some(publication)) if scope == Scope::Internal => {
                 routes::records_only(ctx, exposure, model, publication).await
             }
             _ => routes::publish(ctx, exposure, model, scope).await,
@@ -316,7 +316,7 @@ async fn publish_all(
                 // hostname claimed by someone else is another matter: its
                 // records go, as for any Exposure.
                 (
-                    Target::Address(_),
+                    Target::Addresses(_),
                     Outcome::Settled {
                         state: PartState::Failed { reason, .. },
                         ..
@@ -330,7 +330,7 @@ async fn publish_all(
             Outcome::Applied { hostnames, changed } => {
                 // An address makes no route: what may have changed is a
                 // route of before, which is gone.
-                let note = if matches!(model.target, Target::Address(_)) {
+                let note = if matches!(model.target, Target::Addresses(_)) {
                     "the Exposure names an address: no route, and a route that was there is gone"
                 } else {
                     "the route object is as desired"
@@ -343,7 +343,7 @@ async fn publish_all(
                     match &model.target {
                         Target::Service(_) => to_check = Some(hostnames),
                         // Records only: there is no route, and nothing is checked.
-                        Target::Address(_) => {
+                        Target::Addresses(_) => {
                             parts.internal_route =
                                 PartState::NotApplicable(routes::NO_ROUTE.to_owned());
                         }

@@ -19,16 +19,16 @@ spec:
 ```
 
 An `Exposure` describes the wanted availability of a target, not how a
-provider implements it. The target is a Service of the same namespace, or an
-address outside the cluster; which of the two it is says what is published
-(section 2). The object carries no credential and no provider setting: entry
-points, VIPs, zones, TTL and TLS resolvers belong to the controller
-configuration. The one address it may carry is the target itself. It names no
-ingress implementation either: a change of the implementation changes neither
-this schema nor an object in Git
+provider implements it. The target is a Service of the same namespace, or one
+or more addresses outside the cluster; which of the two it is says what is
+published (section 2). The object carries no credential and no provider
+setting: entry points, VIPs, zones, TTL and TLS resolvers belong to the
+controller configuration. The addresses it may carry are the target itself.
+It names no ingress implementation either: a change of the implementation
+changes neither this schema nor an object in Git
 ([ADR 0001](../adr/0001-ingressroute-now-gateway-api-later.md)).
 
-An Exposure that names an address, for a host outside the cluster
+An `Exposure` that names an address, for a host outside the cluster
 ([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md)):
 
 ```yaml
@@ -47,6 +47,28 @@ spec:
     enabled: false
 ```
 
+One that names several, for a name that resolves to each of them
+([ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md)):
+
+```yaml
+apiVersion: homie.twistedminds.ru/v1alpha1
+kind: Exposure
+metadata:
+  name: nodes
+  namespace: infra
+spec:
+  addresses:
+    - 192.0.2.11
+    - 192.0.2.12
+    - 192.0.2.13
+  internal:
+    enabled: true
+    hostnames:
+      - node.home.example.com
+  external:
+    enabled: false
+```
+
 ## 1. Schema
 
 Namespaced, group `homie.twistedminds.ru`, version `v1alpha1`, kind
@@ -55,11 +77,12 @@ scale subresource.
 
 | Path | Type | Default | Validation |
 |---|---|---|---|
-| `spec.serviceRef` | object | absent | A Service of the same namespace: `name`, a DNS label, and `port`, an integer from 1 to 65535, `spec.ports[].port` of the Service and not `targetPort`. Exactly one of `serviceRef` and `address` |
-| `spec.address` | string | absent | An IPv4 or an IPv6 address, and nothing else: no prefix, no zone, no port. At most 45 characters. The schema says `format: ip`, which the API server does not check: the controller parses it, and an Exposure whose address is not one is refused in its conditions |
+| `spec.serviceRef` | object | absent | A Service of the same namespace: `name`, a DNS label, and `port`, an integer from 1 to 65535, `spec.ports[].port` of the Service and not `targetPort`. Exactly one of `serviceRef`, `address` and `addresses` |
+| `spec.address` | string | absent | An IPv4 or an IPv6 address, and nothing else: no prefix, no zone, no port. At most 45 characters. The schema says `format: ip`, which the API server does not check: a CEL rule does. Exactly one of `serviceRef`, `address` and `addresses` |
+| `spec.addresses` | list of strings | absent | 1 to 32 IPv4 or IPv6 addresses, each as `address`; unique (`x-kubernetes-list-type: set`: the API server refuses a duplicate by itself). Exactly one of `serviceRef`, `address` and `addresses` |
 | `spec.internal.enabled` | boolean | `false` | |
 | `spec.internal.hostnames` | list of strings | `[]` | at most 32, unique (`x-kubernetes-list-type: set`: the API server refuses a duplicate by itself) |
-| `spec.external.enabled` | boolean | `false` | not with `spec.address` |
+| `spec.external.enabled` | boolean | `false` | not with `spec.address` or `spec.addresses` |
 | `spec.external.hostnames` | list of strings | `[]` | same as internal |
 
 A hostname is 1 to 253 characters of lowercase letters, digits, dots and
@@ -68,12 +91,13 @@ hyphen. No trailing dot, no wildcard, ASCII only. An uppercase name or a
 trailing dot is rejected, not rewritten: the object in Git should be the one
 that works.
 
-Four CEL rules in the CRD are enforced by the API server:
+Five CEL rules in the CRD are enforced by the API server:
 
 - at least one publication is enabled;
 - an enabled publication has at least one hostname;
-- exactly one of `spec.serviceRef` and `spec.address` is set;
-- `spec.address` is not combined with an enabled external publication.
+- exactly one of `spec.serviceRef`, `spec.address` and `spec.addresses` is set;
+- `spec.address` and `spec.addresses` are not combined with an enabled external publication;
+- every address is an IPv4 or an IPv6 address.
 
 A field that is there as `null` counts as one that is not there: `kubectl
 apply` without `--server-side` removes a field by setting it to `null`, and
@@ -86,22 +110,28 @@ outside is touched.
 
 That the hostnames are unique is not a CEL rule: Kubernetes has no
 `unique()` in CEL, and a rule that used it made the API server refuse the
-whole CRD. The set marker does it, structurally.
+whole CRD. The set marker does it, structurally, for the hostnames and for
+the addresses alike. The marker compares the texts: two spellings of one
+address pass the API server, and the controller refuses them, for one
+address is one address.
 
 ## 2. Semantics
 
 - **Internal**: a route on the internal entry point and A records that point
   the hostnames at the internal VIP, in CoreDNS and on the router.
-- **Records only** (`spec.address`,
-  [ADR 0005](../adr/0005-an-exposure-may-name-an-address.md)): the hostnames
-  of the internal publication get an `A` record for an IPv4 address or an
-  `AAAA` record for an IPv6 one, in CoreDNS and on the router. No Service is
-  looked for, no route is made and the active check does not run: nothing of
-  HOMIE's is asked for. `InternalRouteReady` says `NotApplicable`, which
-  counts for neither `Ready` nor `Degraded`: `Ready` sums up the records.
-  Ownership, seniority, conflicts, drift and the finalizer are those of any
-  Exposure. A route that was there goes first: the Exposure named a Service
-  before, and a name stops being routed before it stops resolving.
+- **Records only** (`spec.address` or `spec.addresses`,
+  [ADR 0005](../adr/0005-an-exposure-may-name-an-address.md),
+  [ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md)): the
+  hostnames of the internal publication get an `A` record for an IPv4 address
+  or an `AAAA` record for an IPv6 one, a record for each address of a list,
+  so that every name resolves to all of them, in CoreDNS and on the router.
+  No Service is looked for, no route is made and the active check does not
+  run: nothing of HOMIE's is asked for. `InternalRouteReady` says
+  `NotApplicable`, which counts for neither `Ready` nor `Degraded`: `Ready`
+  sums up the records. Ownership, seniority, conflicts, drift and the
+  finalizer are those of any Exposure. A route that was there goes first:
+  the Exposure named a Service before, and a name stops being routed before
+  it stops resolving.
 - **External**: a route on the external entry point and, once a public DNS
   provider exists, public DNS records.
 - The same hostname may appear in both lists. It then resolves to the
@@ -114,10 +144,10 @@ whole CRD. The set marker does it, structurally.
 - External publication is disabled by default, and an error while no public
   DNS provider is configured: no route, no records,
   `ExternalUnavailable` on the condition of the external route and
-  `NotConfigured` on that of the public records. With `spec.address` it is
-  refused altogether, by the API server and by the controller: an address
-  publishes inside only, until a public DNS provider exists and the owner
-  decides what may lead to an address from outside.
+  `NotConfigured` on that of the public records. With `spec.address` or
+  `spec.addresses` it is refused altogether, by the API server and by the
+  controller: an address publishes inside only, until a public DNS provider
+  exists and the owner decides what may lead to an address from outside.
 
 ## 3. Status
 
@@ -224,6 +254,12 @@ all the same.
 - `spec.serviceRef` became optional when `spec.address` came: an object with
   `serviceRef` alone means what it meant, and is not touched
   ([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md)).
+- `spec.addresses` came next to `spec.address`: an object with `address`
+  alone means what it meant, the two are exclusive, and one of them is what
+  an Exposure that names addresses has
+  ([ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md)). A
+  list may hold addresses of both families: a name then has an `A` and an
+  `AAAA` record, which one address alone could not give it.
 - A new provider must be fully derivable from the existing spec, otherwise
   it gets a new optional field in the same release that introduces it.
 - Provider settings never enter the spec: a site changes them in the

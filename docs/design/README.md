@@ -20,4 +20,5 @@ written and what is not: the column "Today" of the components in
 | [ADR 0004](../adr/0004-a-name-outside-the-zones-is-not-applicable.md) | A name under no zone of a DNS provider is `NotApplicable` there, not a failure; a name no provider serves is `ZoneNotManaged` |
 | [ADR 0005](../adr/0005-an-exposure-may-name-an-address.md) | An Exposure may name an address instead of a Service: records only, `A` or `AAAA`, no route and no check; `serviceRef` becomes optional |
 | [ADR 0006](../adr/0006-the-crypto-provider-is-aws-lc-rs.md) | The crypto provider is `aws-lc-rs`: the key exchange of the check begins with the post-quantum group `X25519MLKEM768`; `ring` is not in the graph |
+| [ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md) | An Exposure may name several addresses: a record for each, of both families; `spec.address` stays, and the three target fields are exclusive |
 

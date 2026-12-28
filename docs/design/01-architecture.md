@@ -1,8 +1,10 @@
 # Architecture
 
 HOMIE is one Rust binary in one pod that turns `Exposure` objects into routes
-and DNS records, or into records alone when the Exposure names an address
-instead of a Service ([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md)).
+and DNS records, or into records alone when the Exposure names addresses
+instead of a Service
+([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md),
+[ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md)).
 It owns no database and keeps no local state:
 everything is read back from the cluster and from the external systems on
 every reconciliation.
@@ -30,7 +32,7 @@ the `Exposure` objects. HOMIE owns only what it derives from them.
 | Component | Responsibility | Today |
 |---|---|---|
 | `api` | `Exposure` types, CRD generation, the resource turned into the model, conditions | written |
-| `model` | The domain model: owner, the target (a Service or an address), scopes, hostnames. No type of Kubernetes, none of an ingress | written |
+| `model` | The domain model: owner, the target (a Service, an address or several), scopes, hostnames. No type of Kubernetes, none of an ingress | written |
 | `renderer` | The model into the objects of one ingress implementation. Pure. Today `traefik` | written |
 | `readiness` | The active check that a route answers: DNS, TCP, TLS, HTTP, its schedule, [06](06-readiness.md) | written |
 | `config` | Loading and validation of the controller configuration | every section |
@@ -101,7 +103,7 @@ names afterwards.
 | Situation | First | Second |
 |---|---|---|
 | Internal publication on | `IngressRoute` on the internal entry point | A and TXT records in CoreDNS and MikroTik |
-| Internal publication on, `spec.address` | No route is made; one that was there is deleted | `A` or `AAAA` records, by the family of the address |
+| Internal publication on, `spec.address` or `spec.addresses` | No route is made; one that was there is deleted | `A` and `AAAA` records, one for each address of the spec |
 | External publication on | `IngressRoute` on the external entry point | Public DNS records |
 | Internal publication off | `IngressRoute` deleted | DNS records deleted |
 | External publication off | `IngressRoute` deleted | Public DNS records deleted |
@@ -109,11 +111,12 @@ names afterwards.
 
 An Exposure that names an address has no route: nothing is ahead of its
 records, and nothing is checked
-([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md)). Its hostnames
-are claimed and skipped as those of any Exposure, and when it turns from a
-Service to an address the route of before goes before its records change;
-while that route cannot go, for now or for good, the records stay as they
-were.
+([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md),
+[ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md)). Its
+hostnames are claimed and skipped as those of any Exposure, and when it
+turns from a Service to an address the route of before goes before its
+records change; while that route cannot go, for now or for good, the records
+stay as they were.
 
 DNS follows the route. When the route could not be made for now, the records
 are left as they are and the condition says `RouteNotReady`. When the route
@@ -373,12 +376,12 @@ tests/
   controller_check_generation.rs a new generation of the Exposure starts the count of the failed checks
   controller_finalizer.rs the finalizer next to those of others; a deletion that waits, and one that leaves a foreign route
   controller_shutdown.rs the controller whole, stopped while a pass is in flight
-  controller_address.rs an Exposure that names an address: no Service looked for, no route, no check
+  controller_address.rs an Exposure that names an address: no Service looked for, no route, no check; a list of addresses and its changes
   controller_address_conflicts.rs the same against a foreign record, a claimed name, a refused spec
   route_apply.rs        the apply of a route: server-side, forced, never over a foreign object
   route_removals.rs     the removal of a route: only ours, and gone is gone
   coredns_update.rs     the CoreDNS client against a CoreDNS container
-  coredns_address.rs    the same for an address: `AAAA`, a change of family, a key without `AAAA`
+  coredns_address.rs    the same for an address: `AAAA`, a change of family, a key without `AAAA`, several addresses
   coredns_others.rs     a record it did not write, under the marker of homie: nothing is sent
   mikrotik_records.rs   the MikroTik client against the stand-in for the router
   mikrotik_ownership.rs what of a name is homie's: the marker, and a record of ours disabled by hand
@@ -438,11 +441,11 @@ Next to every file that has a pure function is its `<name>_tests.rs`.
 - `deploy/` holds three directories. `manifests/`: the CRD, the namespace,
   RBAC (the service account, a cluster role and its binding), the
   deployment, and a kustomization of the four. `image/`: the Dockerfile.
-  `examples/`: an example of the configuration, two `Exposure` objects, one
-  of a Service and one of an address, and the three files of the GitOps
-  example with Flux. No site value in any of them, and a test reads every
-  file to be sure: addresses in the ranges of documentation only, names
-  under `example.com` or names of the platform.
+  `examples/`: an example of the configuration, three `Exposure` objects,
+  one of a Service, one of an address and one of several addresses, and the
+  three files of the GitOps example with Flux. No site value in any of them,
+  and a test reads every file to be sure: addresses in the ranges of
+  documentation only, names under `example.com` or names of the platform.
 
 ## 10. Footprint
 
@@ -463,10 +466,10 @@ Exposures on a single-node cluster.
 | Level | What | Where |
 |---|---|---|
 | Unit | the model, the CRD, the configuration, the renderer, what an answer means, the backoff and the schedule, the errors of a certificate, the conditions, the plan of a route, the rules a foreign route claims, the plan of the records, a record of the router, what the router answers, what the metrics count, the events, which names a pass asks of its providers | `src/**/*_tests.rs` |
-| Integration | the active check against DNS and TLS servers of the test process; a pass of the controller against a stand-in for the API server of this process (the finalizer, the apply, the status, the deletion, what is not sent again, the active check inside a pass and after its records, the records inside a pass, the conditions of a provider that is off and of none; a pass for an Exposure that names an address: records without a Service, a route or a check, a changed address and a changed family, the change of the target in both ways, its conflicts and its refused specs (`controller_address.rs`, `controller_address_conflicts.rs`); the whole controller against the stand-in with its watches open, stopped while a pass is in flight; the CoreDNS client against a CoreDNS container (`coredns_update.rs`, and an address of either family in `coredns_address.rs`); the MikroTik client against a stand-in for the router, and against a real router when the environment tells of one (`mikrotik_router.rs`); what is committed for the cluster, and that no address or name of a site is written anywhere | `tests/` |
+| Integration | the active check against DNS and TLS servers of the test process; a pass of the controller against a stand-in for the API server of this process (the finalizer, the apply, the status, the deletion, what is not sent again, the active check inside a pass and after its records, the records inside a pass, the conditions of a provider that is off and of none; a pass for an Exposure that names an address: records without a Service, a route or a check, a changed address and a changed family, a list of addresses and its changes, the change of the target in both ways, its conflicts and its refused specs (`controller_address.rs`, `controller_address_conflicts.rs`); the whole controller against the stand-in with its watches open, stopped while a pass is in flight; the CoreDNS client against a CoreDNS container (`coredns_update.rs`, and an address of either family in `coredns_address.rs`); the MikroTik client against a stand-in for the router, and against a real router when the environment tells of one (`mikrotik_router.rs`); what is committed for the cluster, and that no address or name of a site is written anywhere | `tests/` |
 | Cluster | what only a real cluster has: a load balancer with two VIPs, a firewall between them, a real RouterOS, the watch streams of `kube` under a real network | a cluster of a site, after a separate approval |
 
-The tests that need more than the process are ignored by default. Seven
+The tests that need more than the process are ignored by default. Eight
 talk to a CoreDNS container, in `coredns_update.rs` and `coredns_address.rs`;
 they need Docker and the image `coredns/coredns:1.15.0`:
 

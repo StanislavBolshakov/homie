@@ -111,7 +111,9 @@ pub async fn reconcile(
         .reconcile(
             &owner(uid),
             &hostname(label),
-            desired.map(std::net::IpAddr::V4),
+            desired
+                .map(|address| vec![std::net::IpAddr::V4(address)])
+                .as_deref(),
         )
         .await
 }

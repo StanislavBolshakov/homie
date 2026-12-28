@@ -39,11 +39,11 @@ fn what_is_wanted_follows_the_route_the_spec_and_the_status() {
     // The route publishes `git`: it gets the address. `old`, of the spec,
     // and `gone`, of the status, lose their records. The public name is not
     // the business of these providers.
-    let wanted = dns::wanted(&Names::Follows(names(&["git"])), &spec, &previous, VIP);
+    let wanted = dns::wanted(&Names::Follows(names(&["git"])), &spec, &previous, &[VIP]);
     assert_eq!(
         wanted,
         vec![
-            (hostname("git"), Some(VIP)),
+            (hostname("git"), Some(vec![VIP])),
             (hostname("gone"), None),
             (hostname("old"), None),
         ],
@@ -51,7 +51,7 @@ fn what_is_wanted_follows_the_route_the_spec_and_the_status() {
     );
 
     // Gone: every record goes.
-    let wanted = dns::wanted(&Names::Gone, &spec, &previous, VIP);
+    let wanted = dns::wanted(&Names::Gone, &spec, &previous, &[VIP]);
     assert_eq!(
         wanted,
         vec![
@@ -62,7 +62,7 @@ fn what_is_wanted_follows_the_route_the_spec_and_the_status() {
     );
 
     // Held: nothing is asked of anybody.
-    assert!(dns::wanted(&Names::Held, &spec, &previous, VIP).is_empty());
+    assert!(dns::wanted(&Names::Held, &spec, &previous, &[VIP]).is_empty());
 }
 
 #[test]
@@ -97,10 +97,13 @@ fn a_route_published_in_spite_of_a_conflict_is_followed_for_its_names() {
         message: "claimed.home.example.com is claimed elsewhere".to_owned(),
     };
     assert!(matches!(dns::Names::from(&partly), Names::Follows(_)));
-    let wanted = dns::wanted(&dns::Names::from(&partly), &spec, &[], VIP);
+    let wanted = dns::wanted(&dns::Names::from(&partly), &spec, &[], &[VIP]);
     assert_eq!(
         wanted,
-        vec![(hostname("claimed"), None), (hostname("free"), Some(VIP))]
+        vec![
+            (hostname("claimed"), None),
+            (hostname("free"), Some(vec![VIP]))
+        ]
     );
 
     // The status lists the name that has its records, and not the other.
@@ -117,14 +120,14 @@ fn a_route_published_in_spite_of_a_conflict_is_followed_for_its_names() {
 
 #[test]
 fn an_answer_is_read_into_what_the_provider_saw() {
-    assert_eq!(Seen::from(Some(VIP), ok(Decision::InSync)), Seen::There);
+    assert_eq!(Seen::from(Some(&[VIP]), ok(Decision::InSync)), Seen::There);
     assert_eq!(Seen::from(None, ok(Decision::InSync)), Seen::Gone);
     assert_eq!(
-        Seen::from(Some(VIP), ok(Decision::NotManaged)),
+        Seen::from(Some(&[VIP]), ok(Decision::NotManaged)),
         Seen::NotApplicable
     );
     assert!(matches!(
-        Seen::from(Some(VIP), ok(Decision::Conflict("x".to_owned()))),
+        Seen::from(Some(&[VIP]), ok(Decision::Conflict("x".to_owned()))),
         Seen::Conflict(_)
     ));
     assert_eq!(
@@ -137,7 +140,7 @@ fn an_answer_is_read_into_what_the_provider_saw() {
     );
     let refused = ProviderError::permanent(reason::AUTHENTICATION_FAILED, "the key");
     assert_eq!(
-        Seen::from(Some(VIP), Err(refused)),
+        Seen::from(Some(&[VIP]), Err(refused)),
         Seen::Unknown {
             reason: reason::AUTHENTICATION_FAILED,
             message: "the key".to_owned(),
@@ -147,7 +150,7 @@ fn an_answer_is_read_into_what_the_provider_saw() {
     // A provider that stopped before the records are as desired is a
     // failure that passes.
     assert!(matches!(
-        Seen::from(Some(VIP), ok(Decision::Change(Vec::new()))),
+        Seen::from(Some(&[VIP]), ok(Decision::Change(Vec::new()))),
         Seen::Unknown { retry: true, .. }
     ));
 }
@@ -273,7 +276,7 @@ fn a_name_that_no_provider_has_a_zone_for_is_nobodys_to_deliver() {
         map.insert(hostname("x"), seen);
         map
     };
-    let deliver = vec![(hostname("x"), Some(VIP))];
+    let deliver = vec![(hostname("x"), Some(vec![VIP]))];
     let nobody = Seen::Unserved(
         "x.home.example.com is under no zone of any DNS provider that is on: nothing is written"
             .to_owned(),
@@ -431,6 +434,7 @@ fn the_names_of_a_deletion_come_from_the_spec_and_the_status() {
                 port: 3000,
             }),
             address: None,
+            addresses: None,
             internal: Publication {
                 enabled: true,
                 hostnames: vec![SpecHostname::new("git.home.example.com")],
@@ -469,7 +473,7 @@ fn a_name_of_the_status_that_is_not_a_hostname_stays_as_it_is_written() {
     assert_eq!(unparsable(&previous), vec![stray.clone()]);
     // No provider is asked for it.
     assert_eq!(
-        dns::wanted(&Names::Gone, &spec, &previous, VIP),
+        dns::wanted(&Names::Gone, &spec, &previous, &[VIP]),
         vec![(hostname("git"), None)]
     );
     // It does not leave the status.

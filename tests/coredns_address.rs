@@ -1,7 +1,7 @@
 //! The provider of CoreDNS against the real server ([`common::coredns`]) for
 //! an Exposure that names an address: an `AAAA` record, the change of
-//! family, and a key that may not write `AAAA`. Not part of `cargo test`:
-//! it needs Docker.
+//! family, a key that may not write `AAAA`, and several addresses. Not part
+//! of `cargo test`: it needs Docker.
 
 mod common;
 
@@ -31,7 +31,7 @@ async fn against_a_real_coredns_an_ipv6_address_is_an_aaaa_record_and_the_family
     // Create: an AAAA record and the marker, and no A record.
     assert_eq!(
         provider
-            .reconcile(&owner("uid-1"), &name, Some(V6.into()))
+            .reconcile(&owner("uid-1"), &name, Some(&[V6.into()]))
             .await
             .unwrap(),
         (Decision::InSync, true)
@@ -44,7 +44,7 @@ async fn against_a_real_coredns_an_ipv6_address_is_an_aaaa_record_and_the_family
     // Again: nothing is sent.
     assert_eq!(
         provider
-            .reconcile(&owner("uid-1"), &name, Some(V6.into()))
+            .reconcile(&owner("uid-1"), &name, Some(&[V6.into()]))
             .await
             .unwrap(),
         (Decision::InSync, false)
@@ -53,7 +53,7 @@ async fn against_a_real_coredns_an_ipv6_address_is_an_aaaa_record_and_the_family
     // Another address of the same family: the AAAA RRset is replaced.
     assert_eq!(
         provider
-            .reconcile(&owner("uid-1"), &name, Some(OTHER_V6.into()))
+            .reconcile(&owner("uid-1"), &name, Some(&[OTHER_V6.into()]))
             .await
             .unwrap(),
         (Decision::InSync, true)
@@ -65,7 +65,7 @@ async fn against_a_real_coredns_an_ipv6_address_is_an_aaaa_record_and_the_family
     // To IPv4: the AAAA RRset goes, an A record comes, the marker stays.
     assert_eq!(
         provider
-            .reconcile(&owner("uid-1"), &name, Some(VIP.into()))
+            .reconcile(&owner("uid-1"), &name, Some(&[VIP.into()]))
             .await
             .unwrap(),
         (Decision::InSync, true)
@@ -78,7 +78,7 @@ async fn against_a_real_coredns_an_ipv6_address_is_an_aaaa_record_and_the_family
     // And back: the A RRset goes, an AAAA record comes.
     assert_eq!(
         provider
-            .reconcile(&owner("uid-1"), &name, Some(V6.into()))
+            .reconcile(&owner("uid-1"), &name, Some(&[V6.into()]))
             .await
             .unwrap(),
         (Decision::InSync, true)
@@ -122,7 +122,7 @@ async fn against_a_real_coredns_an_aaaa_record_of_somebody_else_is_a_conflict() 
     // A conflict, whichever family the Exposure asks for, and nothing is sent.
     for wanted in [IpAddr::V4(VIP), IpAddr::V4(OTHER), IpAddr::V6(V6)] {
         let (decision, changed) = provider
-            .reconcile(&owner("uid-1"), &name, Some(wanted))
+            .reconcile(&owner("uid-1"), &name, Some(&[wanted]))
             .await
             .unwrap();
         assert!(
@@ -150,7 +150,7 @@ async fn against_a_real_coredns_an_aaaa_record_of_somebody_else_is_a_conflict() 
     let name = common::coredns::hostname("aliased");
     for wanted in [IpAddr::V6(V6), IpAddr::V4(VIP)] {
         let (decision, changed) = provider
-            .reconcile(&owner("uid-1"), &name, Some(wanted))
+            .reconcile(&owner("uid-1"), &name, Some(&[wanted]))
             .await
             .unwrap();
         let Decision::Conflict(message) = decision else {
@@ -184,7 +184,7 @@ async fn against_a_real_coredns_a_key_without_aaaa_in_its_rule_refuses_an_ipv6_n
             .reconcile(
                 &owner("uid-1"),
                 &common::coredns::hostname("git"),
-                Some(VIP.into())
+                Some(&[VIP.into()])
             )
             .await
             .unwrap(),
@@ -196,7 +196,7 @@ async fn against_a_real_coredns_a_key_without_aaaa_in_its_rule_refuses_an_ipv6_n
         .reconcile(
             &owner("uid-1"),
             &common::coredns::hostname("v6"),
-            Some(V6.into()),
+            Some(&[V6.into()]),
         )
         .await
     {
@@ -225,7 +225,7 @@ async fn against_a_real_coredns_an_aaaa_of_the_administrator_next_to_ours_is_lef
     let name = common::coredns::hostname("ours");
     assert_eq!(
         provider
-            .reconcile(&owner("uid-1"), &name, Some(VIP.into()))
+            .reconcile(&owner("uid-1"), &name, Some(&[VIP.into()]))
             .await
             .unwrap(),
         (Decision::InSync, true)
@@ -243,7 +243,7 @@ async fn against_a_real_coredns_an_aaaa_of_the_administrator_next_to_ours_is_lef
     )
     .await;
     let (decision, changed) = provider
-        .reconcile(&owner("uid-1"), &name, Some(VIP.into()))
+        .reconcile(&owner("uid-1"), &name, Some(&[VIP.into()]))
         .await
         .unwrap();
     assert!(matches!(decision, Decision::Conflict(_)), "{decision:?}");
@@ -260,7 +260,7 @@ async fn against_a_real_coredns_an_aaaa_of_the_administrator_next_to_ours_is_lef
     // HOMIE, and what is under the marker of the other family goes with it.
     assert_eq!(
         provider
-            .reconcile(&owner("uid-1"), &name, Some(V6.into()))
+            .reconcile(&owner("uid-1"), &name, Some(&[V6.into()]))
             .await
             .unwrap(),
         (Decision::InSync, true)
@@ -268,4 +268,93 @@ async fn against_a_real_coredns_an_aaaa_of_the_administrator_next_to_ours_is_lef
     let ours = records_at(&provider, "ours").await;
     assert!(ours.addresses.is_empty(), "{ours:?}");
     assert_eq!(ours.addresses_v6, [V6]);
+}
+
+#[tokio::test]
+#[ignore = "needs Docker and the image coredns/coredns:1.15.0"]
+async fn against_a_real_coredns_several_addresses_give_a_record_each_and_a_family_that_leaves_stays()
+ {
+    let server = Server::start("several");
+    until_up(&server).await;
+    let provider = server.provider(5);
+    let name = common::coredns::hostname("many");
+    let marker = [owner("uid-1").marker()];
+    let both4 = [IpAddr::V4(VIP), IpAddr::V4(OTHER)];
+    let mixed = [IpAddr::V4(OTHER), IpAddr::V6(V6)];
+
+    // Create: an A record for each address, and the marker.
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&both4))
+            .await
+            .unwrap(),
+        (Decision::InSync, true)
+    );
+    let many = records_at(&provider, "many").await;
+    assert_eq!(many.addresses, [VIP, OTHER]);
+    assert!(many.addresses_v6.is_empty(), "{many:?}");
+    assert_eq!(many.markers, marker);
+
+    // In sync: nothing is sent.
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&both4))
+            .await
+            .unwrap(),
+        (Decision::InSync, false)
+    );
+
+    // Both families: the IPv4 address changes and the IPv6 one comes, in one
+    // message.
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&mixed))
+            .await
+            .unwrap(),
+        (Decision::InSync, true)
+    );
+    let many = records_at(&provider, "many").await;
+    assert_eq!(many.addresses, [OTHER]);
+    assert_eq!(many.addresses_v6, [V6]);
+    assert_eq!(many.markers, marker);
+
+    // The IPv6 address leaves the list while the A record answers as it must.
+    // Under the marker the AAAA record cannot be told from one of the
+    // administrator: it stays, and the part says a conflict.
+    let (decision, changed) = provider
+        .reconcile(&owner("uid-1"), &name, Some(&[IpAddr::V4(OTHER)]))
+        .await
+        .unwrap();
+    let Decision::Conflict(message) = &decision else {
+        panic!("a conflict was said: {decision:?}")
+    };
+    assert!(
+        message.contains("AAAA records under the marker of homie"),
+        "{message}"
+    );
+    assert!(!changed);
+    let many = records_at(&provider, "many").await;
+    assert_eq!(many.addresses_v6, [V6], "the record stays");
+
+    // The A record changes too: the removal rides along.
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&[IpAddr::V4(VIP)]))
+            .await
+            .unwrap(),
+        (Decision::InSync, true)
+    );
+    let many = records_at(&provider, "many").await;
+    assert_eq!(many.addresses, [VIP]);
+    assert!(many.addresses_v6.is_empty(), "{many:?}");
+
+    // Remove: everything of ours goes.
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, None)
+            .await
+            .unwrap(),
+        (Decision::InSync, true)
+    );
+    assert_eq!(records_at(&provider, "many").await, Observed::free());
 }

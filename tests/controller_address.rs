@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::address::{
-    NAME, NO_ROUTE, OTHER, OTHER_V4, V4, V6, addressed, kept, no_route, publication, record,
-    verdict,
+    NAME, NO_ROUTE, OTHER, OTHER_V4, THIRD_V4, V4, V6, addressed, kept, list, listed, no_route,
+    publication, record, verdict,
 };
 use common::fake_api::Kind;
 use common::pass::{self, condition, exposure, held, route};
@@ -320,4 +320,123 @@ async fn a_record_disabled_by_hand_is_enabled_again_on_the_next_pass() {
 
     assert_eq!(rig.router.disabled(NAME), 0);
     assert_eq!(rig.router.records(NAME), [record(V4)]);
+}
+
+/// The records of a name, sorted: the router keeps them in the order in
+/// which they were made, and the order says nothing here.
+fn sorted(mut records: Vec<(String, String)>) -> Vec<(String, String)> {
+    records.sort();
+    records
+}
+
+#[tokio::test]
+async fn several_addresses_give_a_record_each_and_the_list_changes_record_by_record() {
+    let rig = Rig::start(true, false, None).await;
+    pass::pass(
+        &rig.ctx,
+        &kept(&rig, &listed(&[V4, OTHER_V4, THIRD_V4], &[NAME, OTHER])),
+    )
+    .await;
+
+    let three = sorted([record(V4), record(OTHER_V4), record(THIRD_V4)].into());
+    assert_eq!(sorted(rig.router.records(NAME)), three);
+    assert_eq!(sorted(rig.router.records(OTHER)), three);
+    assert_eq!(rig.router.count(NAME), 3);
+    assert_eq!(
+        verdict(&rig.status(), "Ready"),
+        ("True".to_owned(), reason::ALL_READY.to_owned())
+    );
+    assert_eq!(
+        shape(condition(&rig.status(), "MikroTikReady")),
+        (
+            "True".to_owned(),
+            reason::APPLIED.to_owned(),
+            "2 hostnames have their records".to_owned()
+        )
+    );
+
+    // In sync: nothing is written.
+    let writes = rig.router.writes();
+    pass::pass(&rig.ctx, &held(&rig.api)).await;
+    assert_eq!(rig.router.writes(), writes);
+
+    // One address leaves the list: its record goes, and the others stay.
+    let next = rig.changed(|next| next.spec.addresses = Some(list(&[OTHER_V4, THIRD_V4])));
+    pass::pass(&rig.ctx, &next).await;
+    assert_eq!(
+        sorted(rig.router.records(NAME)),
+        sorted([record(OTHER_V4), record(THIRD_V4)].into())
+    );
+    assert_eq!(rig.router.writes(), writes + 2, "one deletion a hostname");
+
+    // One joins.
+    let next = rig.changed(|next| next.spec.addresses = Some(list(&[V4, THIRD_V4])));
+    pass::pass(&rig.ctx, &next).await;
+    assert_eq!(
+        sorted(rig.router.records(NAME)),
+        sorted([record(V4), record(THIRD_V4)].into())
+    );
+    assert_eq!(
+        verdict(&rig.status(), "Ready"),
+        ("True".to_owned(), reason::ALL_READY.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_exposure_goes_from_one_address_to_several_and_back() {
+    let rig = Rig::start(true, false, None).await;
+    pass::pass(&rig.ctx, &kept(&rig, &addressed(V4, &[NAME]))).await;
+    assert_eq!(rig.router.records(NAME), [record(V4)]);
+
+    // To a list that begins with the address it had: that record stays, and
+    // one is made next to it.
+    let next = rig.changed(|next| {
+        next.spec.address = None;
+        next.spec.addresses = Some(list(&[V4, OTHER_V4]));
+    });
+    pass::pass(&rig.ctx, &next).await;
+    assert_eq!(
+        sorted(rig.router.records(NAME)),
+        sorted([record(V4), record(OTHER_V4)].into())
+    );
+    assert_eq!(rig.router.count(NAME), 2);
+    assert_eq!(
+        verdict(&rig.status(), "Ready"),
+        ("True".to_owned(), reason::ALL_READY.to_owned())
+    );
+
+    // Back to one address: the other record goes.
+    let next = rig.changed(|next| {
+        next.spec.addresses = None;
+        next.spec.address = Some(SpecAddress::new(V4));
+    });
+    pass::pass(&rig.ctx, &next).await;
+    assert_eq!(rig.router.records(NAME), [record(V4)]);
+    assert_eq!(rig.router.count(NAME), 1);
+}
+
+#[tokio::test]
+async fn addresses_of_both_families_give_an_a_and_an_aaaa_record() {
+    let rig = Rig::start(true, false, None).await;
+    pass::pass(&rig.ctx, &kept(&rig, &listed(&[V4, V6], &[NAME]))).await;
+    assert_eq!(
+        sorted(rig.router.records(NAME)),
+        sorted([record(V4), record(V6)].into())
+    );
+    assert_eq!(kinds(&rig).await, ["A", "AAAA"]);
+    assert_eq!(
+        verdict(&rig.status(), "Ready"),
+        ("True".to_owned(), reason::ALL_READY.to_owned())
+    );
+
+    // The IPv6 address leaves the list: its record goes, on the router as
+    // on any provider, for the comment of a record says whose it is.
+    let next = rig.changed(|next| next.spec.addresses = Some(list(&[V4])));
+    pass::pass(&rig.ctx, &next).await;
+    assert_eq!(rig.router.records(NAME), [record(V4)]);
+    assert_eq!(rig.router.count(NAME), 1);
+    assert_eq!(
+        verdict(&rig.status(), "MikroTikReady"),
+        ("True".to_owned(), reason::APPLIED.to_owned())
+    );
 }

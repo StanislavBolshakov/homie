@@ -43,6 +43,7 @@ fn model() -> homie::model::ExposureModel {
                 port: 3000,
             }),
             address: None,
+            addresses: None,
             internal: Publication {
                 enabled: true,
                 hostnames: HOSTS

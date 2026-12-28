@@ -36,6 +36,7 @@ fn with_target(
         ExposureSpec {
             service_ref: target.0,
             address: target.1,
+            addresses: None,
             internal,
             external,
         },
@@ -63,7 +64,7 @@ fn an_address_is_the_target_and_needs_no_service() {
     let model = to_model(&exposure, "home-1").expect("the model is built");
     assert_eq!(
         model.target,
-        Target::Address(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)))
+        Target::Addresses(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))])
     );
     assert_eq!(model.target.service(), None);
 }
@@ -80,7 +81,7 @@ fn an_ipv6_address_is_the_target_as_it_is_written() {
             to_model(&exposure, "home-1")
                 .expect("the model is built")
                 .target,
-            Target::Address(parsed.parse::<IpAddr>().unwrap()),
+            Target::Addresses(vec![parsed.parse::<IpAddr>().unwrap()]),
             "{written}"
         );
     }
@@ -152,7 +153,10 @@ fn a_service_and_an_address_together_are_refused() {
         inside(),
         off(),
     );
-    assert_eq!(to_model(&exposure, "home-1"), Err(ConvertError::TwoTargets));
+    assert_eq!(
+        to_model(&exposure, "home-1"),
+        Err(ConvertError::SeveralTargets)
+    );
 }
 
 #[test]
@@ -224,7 +228,7 @@ spec:
     let model = to_model(&exposure, "home-1").unwrap();
     assert_eq!(
         model.target,
-        Target::Address(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)))
+        Target::Addresses(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))])
     );
     assert!(exposure.spec.service_ref.is_none(), "no Service is named");
     // Nothing of it is written back as a null.
@@ -271,7 +275,7 @@ spec:
     assert!(exposure.spec.service_ref.is_none());
     assert_eq!(
         to_model(&exposure, "home-1").unwrap().target,
-        Target::Address(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)))
+        Target::Addresses(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))])
     );
 
     // And the other way round.
@@ -322,7 +326,7 @@ spec:
     assert!(exposure.spec.service_ref.is_none());
     assert_eq!(
         to_model(&exposure, "home-1").unwrap().target,
-        Target::Address(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)))
+        Target::Addresses(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))])
     );
 }
 

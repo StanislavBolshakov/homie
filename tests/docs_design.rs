@@ -343,10 +343,10 @@ fn relative(path: &Path) -> String {
 
 /// The schema table of the API document says what the CRD of the code says:
 /// the bounds, the pattern of a hostname, the kind of the lists, and the
-/// four rules of CEL.
+/// five rules of CEL.
 #[test]
 fn the_schema_table_of_the_api_document_is_the_crd_of_the_code() {
-    use homie::api::{MAX_ADDRESS_LEN, MAX_HOSTNAMES, crd_json};
+    use homie::api::{MAX_ADDRESS_LEN, MAX_ADDRESSES, MAX_HOSTNAMES, crd_json};
 
     let crd: Value = serde_json::from_str(&crd_json().expect("the CRD prints")).expect("JSON");
     let spec = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"];
@@ -372,6 +372,27 @@ fn the_schema_table_of_the_api_document_is_the_crd_of_the_code() {
     assert!(address.contains(&MAX_ADDRESS_LEN.to_string()), "{address}");
     assert!(address.contains("format: ip"), "{address}");
     assert_eq!(spec["address"]["format"], json!("ip"));
+
+    // The list of addresses: the bounds of the schema, and a set whose
+    // elements are said to be what `spec.address` is.
+    let addresses = row("spec.addresses");
+    let list = &spec["addresses"];
+    assert_eq!(list["type"], json!("array"));
+    assert_eq!(list["minItems"], json!(1));
+    assert_eq!(list["maxItems"], json!(MAX_ADDRESSES as u64));
+    assert_eq!(list["x-kubernetes-list-type"], json!("set"));
+    assert!(addresses.contains("1 to 32"), "{addresses}");
+    assert!(
+        addresses.contains("x-kubernetes-list-type: set"),
+        "{addresses}"
+    );
+    for said in ["/type", "/format", "/maxLength"] {
+        assert_eq!(list["items"][said], spec["address"][said], "{said}");
+    }
+    // The three fields of the target are exclusive, in the document.
+    for path in ["spec.serviceRef", "spec.address", "spec.addresses"] {
+        assert!(row(path).contains("Exactly one of"), "{path}");
+    }
 
     for path in ["spec.internal.hostnames", "spec.external.hostnames"] {
         let said = row(path);
@@ -412,13 +433,15 @@ fn the_schema_table_of_the_api_document_is_the_crd_of_the_code() {
     assert_eq!(service_ref["properties"]["port"]["maximum"], json!(65535.0));
     assert_eq!(service_ref["properties"]["name"]["maxLength"], json!(63));
 
-    // Four rules of CEL, said and held.
+    // Five rules of CEL, said and held: the last says that every address is
+    // an IP address, as the document does.
     let validations =
         crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["x-kubernetes-validations"]
             .as_array()
             .expect("the rules of CEL");
-    assert_eq!(validations.len(), 4, "the rules of the CRD");
-    assert!(schema_text.contains("Four CEL rules"));
+    assert_eq!(validations.len(), 5, "the rules of the CRD");
+    assert!(schema_text.contains("Five CEL rules"));
+    assert!(schema_text.contains("every address is an IPv4 or an IPv6 address"));
 }
 
 #[test]

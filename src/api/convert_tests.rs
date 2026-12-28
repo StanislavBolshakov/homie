@@ -26,6 +26,7 @@ fn exposure(internal: Publication, external: Publication) -> Exposure {
             port: 3000,
         }),
         address: None,
+        addresses: None,
         internal,
         external,
     };

@@ -7,7 +7,7 @@
 mod common;
 
 use common::address::{
-    NAME, OTHER, OTHER_V4, V4, addressed, kept, no_route, record, verdict, with_target,
+    NAME, OTHER, OTHER_V4, V4, V6, addressed, kept, listed, no_route, record, verdict, with_target,
 };
 use common::fake_api::Kind;
 use common::pass::{self, condition, exposure, held, route};
@@ -251,11 +251,11 @@ async fn a_spec_that_names_both_a_service_and_an_address_or_neither_is_refused()
     for (address, said) in [
         (
             None,
-            "the spec is not valid: neither spec.serviceRef nor spec.address is set: exactly one of them is",
+            "the spec is not valid: none of spec.serviceRef, spec.address and spec.addresses is set: exactly one of them is",
         ),
         (
             Some(V4),
-            "the spec is not valid: spec.serviceRef and spec.address are both set: exactly one of them is",
+            "the spec is not valid: more than one of spec.serviceRef, spec.address and spec.addresses is set: exactly one of them is",
         ),
     ] {
         let rig = Rig::start(true, false, None).await;
@@ -298,7 +298,7 @@ async fn an_address_with_the_external_publication_is_refused() {
     )
     .await;
 
-    let said = "the spec is not valid: an Exposure with spec.address publishes inside only: the external publication is not allowed with it";
+    let said = "the spec is not valid: an Exposure with spec.address or spec.addresses publishes inside only: the external publication is not allowed with it";
     let status = rig.status();
     for kind in [
         "InternalRouteReady",
@@ -334,6 +334,29 @@ async fn an_address_that_is_not_one_is_refused() {
             "False".to_owned(),
             reason::FAILED.to_owned(),
             "the spec is not valid: spec.address \"192.0.2.10/24\" is not an IPv4 or an IPv6 address".to_owned()
+        )
+    );
+    assert!(rig.router.records(NAME).is_empty());
+    assert_eq!(rig.router.writes(), 0);
+}
+
+#[tokio::test]
+async fn an_address_of_the_list_that_is_not_one_is_refused() {
+    // The API server refuses it by its rule; the model refuses it again.
+    let rig = Rig::start(true, false, None).await;
+
+    pass::pass(
+        &rig.ctx,
+        &kept(&rig, &listed(&[V4, "192.0.2.10/24", V6], &[NAME])),
+    )
+    .await;
+
+    assert_eq!(
+        shape(condition(&rig.status(), "MikroTikReady")),
+        (
+            "False".to_owned(),
+            reason::FAILED.to_owned(),
+            "the spec is not valid: spec.addresses[1] \"192.0.2.10/24\" is not an IPv4 or an IPv6 address".to_owned()
         )
     );
     assert!(rig.router.records(NAME).is_empty());

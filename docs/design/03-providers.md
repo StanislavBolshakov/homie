@@ -22,7 +22,7 @@ impl Dns {
         &self,
         owner: &Owner,
         hostname: &Hostname,
-        desired: Option<IpAddr>,
+        desired: Option<&[IpAddr]>,
     ) -> Result<(Decision, bool), ProviderError>;
 }
 
@@ -84,11 +84,13 @@ pub enum Decision {
     NotManaged,
 }
 
-/// `desired`: the address the name must resolve to, or `None` to remove it.
+/// `desired`: the addresses the name must resolve to, or `None` to remove it.
+/// A record for each: `A` for an IPv4 address, `AAAA` for an IPv6 one. Under
+/// the marker of the Exposure, each family holds what is wanted of it.
 pub fn plan(
     owner: &Owner,
     hostname: &Hostname,
-    desired: Option<IpAddr>,
+    desired: Option<&[IpAddr]>,
     observed: &Observed,
 ) -> Decision;
 ```
@@ -98,7 +100,7 @@ pub enum Scope { Internal, External }
 
 pub struct Owner { cluster, namespace, name, uid: String }         // marker identity
 pub struct Publication { scope: Scope, hostnames: Vec<Hostname> }  // from the spec
-pub enum Target { Service(Service), Address(IpAddr) }              // what the names lead to
+pub enum Target { Service(Service), Addresses(Vec<IpAddr>) }        // what the names lead to
 pub struct ExposureModel { owner: Owner, target: Target, publications: Vec<Publication> }
 pub struct PublishedName { scope: String, hostname: String }       // of the status
 ```
@@ -215,12 +217,14 @@ home.example.com:1053 {
   HMAC-SHA256 and the signature of the response is verified. Observing is a
   plain A, a plain AAAA, a plain TXT and a plain CNAME query per hostname: a
   name that is an alias is taken, under the marker of HOMIE or without it.
-- Records per internal hostname: one address record with the configured TTL,
-  and `TXT "homie/owner=<cluster>/<namespace>/<name>/<uid>"`. The record is
-  `A` with the internal VIP for an Exposure that names a Service, `A` with
-  `spec.address` when it is an IPv4 address, and `AAAA` with it when it is an
-  IPv6 address: a name has one family at a time
-  ([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md)).
+- Records per internal hostname: a record for every address of the target,
+  with the configured TTL, and
+  `TXT "homie/owner=<cluster>/<namespace>/<name>/<uid>"`. For an Exposure
+  that names a Service that is one record, `A` with the internal VIP. For one
+  that names addresses it is an `A` record for each IPv4 address and an
+  `AAAA` record for each IPv6 one: every name resolves to all of them
+  ([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md),
+  [ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md)).
 - The zone is the longest configured zone that contains the hostname. No
   configured zone contains it: the provider answers `NotManaged` and sends
   nothing. The name is not this provider's to deliver: its part says
@@ -232,17 +236,23 @@ home.example.com:1053 {
 
 | Observed at the hostname | Decision | UPDATE |
 |---|---|---|
-| No A and no AAAA record, no marker | create | prerequisites "no A RRset" and "no AAAA RRset"; add the record; add TXT |
-| Marker is ours, a record of the other family, and the pass writes the wanted family | change of family | delete the RRset of that family |
-| Marker is ours, a record of the other family, and the wanted family answers as it must | conflict, nothing is sent: under the marker it cannot be told from a record of the administrator | |
-| Marker is ours, the record of its family differs | replace | delete the RRset; add the record |
-| Marker is ours, the record of its family is missing | recreate | prerequisite "no RRset"; add the record |
+| No A and no AAAA record, no marker | create | prerequisites "no A RRset" and "no AAAA RRset"; add the records; add TXT |
+| Marker is ours, a record of a family no address is wanted of, and the pass writes a family that is | that family goes | delete the RRset of that family |
+| Marker is ours, a record of a family no address is wanted of, and the wanted families answer as they must | conflict, nothing is sent: under the marker it cannot be told from a record of the administrator | |
+| Marker is ours, the records of a wanted family are not the addresses wanted of it | replace | delete the RRset; add the records |
+| Marker is ours, the records of a wanted family are missing | recreate | prerequisite "no RRset"; add the records |
 | Marker is ours, UID differs | adopt | delete that TXT by its data; add TXT |
 | An A, AAAA or CNAME record without our marker, or a CNAME with it | conflict, nothing is sent | |
 | In sync | nothing | |
 
 The rows of one observation travel in one UPDATE: a name that changes family
-loses the RRset of the old one and gets the new record.
+loses the RRset of the old one and gets the records of the new.
+
+- A name that keeps the addresses of one family and loses those of the other
+  is the last conflict of the table: the records that are to go stand alone.
+  They stay, and the part says `ConflictingRecord`, until the administrator
+  removes them by hand. The router, where every record carries its own
+  marker, removes them.
 
 - The TXT RRset of a name can hold records of other people, a verification
   record for example. HOMIE adds and deletes its own TXT record by its data
@@ -281,9 +291,9 @@ to skip the verification of a certificate, so the provider stays off until
 HTTPS works.
 
 A record is `type: A` or `AAAA`, by the family of the address (the internal
-VIP for a Service, `spec.address` for an address), `name`, `address`, `ttl`,
-`disabled: "false"`, and `comment` with the same marker as the TXT record of
-CoreDNS.
+VIP for a Service; each of `spec.address` or `spec.addresses` for an Exposure
+that names addresses), `name`, `address`, `ttl`, `disabled: "false"`, and
+`comment` with the same marker as the TXT record of CoreDNS.
 
 | Operation | Request |
 |---|---|
@@ -300,14 +310,17 @@ CoreDNS.
   `A`, `AAAA` or `CNAME` record without our marker *next to* our record is
   seen for what it is. It is a `ConflictingRecord` and is not deleted with
   our address. In DNS the whole RRset would go.
+- Of a family, the records of HOMIE end as one that answers for every
+  address wanted and nothing else: a record that is there and does not answer
+  as wanted is given an address wanted by a `PATCH`, a missing one is made by
+  a `PUT`, and one whose address is not wanted any more goes by a `DELETE`.
 - A name that changes family loses its record and gets one of the other
   kind: a `DELETE` and a `PUT`, and the record that went is not asked for
   again.
 - A disabled record does not answer and is as good as absent, with one
   exception: a record of ours that was disabled by hand is enabled again.
-  One of ours of the other family than the address wanted is left as it
-  is: it does not answer, and nothing would come of writing it on every
-  pass.
+  One of ours of a family that is not wanted is left as it is: it does not
+  answer, and nothing would come of writing it on every pass.
 - Values are JSON strings. The `*` of an `.id` is sent as it is.
 - One keep-alive connection with HTTP/1.1 and one request in flight: the
   router runs the requests of one user one at a time. A timeout, a closed

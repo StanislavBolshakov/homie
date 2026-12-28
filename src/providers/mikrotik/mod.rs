@@ -148,7 +148,7 @@ impl MikroTik {
         &self,
         owner: &Owner,
         hostname: &Hostname,
-        desired: Option<IpAddr>,
+        desired: Option<&[IpAddr]>,
     ) -> Result<(Decision, bool), ProviderError> {
         let _turn = self.turn.lock().await;
         for _ in 0..ATTEMPTS {
@@ -158,22 +158,27 @@ impl MikroTik {
                 Decision::Change(changes) => changes,
                 // A record of ours that was disabled is enabled again, even
                 // when another record of ours already answers as the name
-                // must. One of the other family is left alone: it does not
-                // answer, and a renew of the wanted family never reaches it.
-                Decision::InSync
-                    if records.iter().any(|record| {
-                        record.dynamic == record::Flag::No
-                            && record.disabled == record::Flag::Yes
-                            && owner.claims(&record.comment)
-                            && desired.is_none_or(|address| record.kind == record::kind(address))
-                    }) =>
-                {
-                    vec![renew(&observed, desired)]
+                // must. One of a family that is not wanted is left alone: it
+                // does not answer, and a renew of a wanted family never
+                // reaches it.
+                Decision::InSync => {
+                    let renews = [false, true]
+                        .into_iter()
+                        .filter(|v6| {
+                            family_is_wanted(desired, *v6) && disabled_of_ours(&records, owner, *v6)
+                        })
+                        .map(|v6| renew(&observed, v6))
+                        .collect::<Vec<_>>();
+                    if renews.is_empty() {
+                        return Ok((Decision::InSync, false));
+                    }
+                    renews
                 }
                 other => return Ok((other, false)),
             };
+            let addresses = desired.unwrap_or(&[]);
             match self
-                .apply(owner, hostname, desired, &records, &changes)
+                .apply(owner, hostname, addresses, &records, &changes)
                 .await?
             {
                 Written::Applied(Applied::Done) => return Ok((Decision::InSync, true)),
@@ -216,7 +221,7 @@ impl MikroTik {
         &self,
         owner: &Owner,
         hostname: &Hostname,
-        address: Option<IpAddr>,
+        addresses: &[IpAddr],
         records: &[Record],
         changes: &[dns::Change],
     ) -> Result<Written, ProviderError> {
@@ -248,9 +253,9 @@ impl MikroTik {
         for change in changes {
             match change {
                 dns::Change::Create => {
-                    if let Some(address) = address {
+                    for address in addresses {
                         self.rest
-                            .put(&record::create(hostname, address, &marker, self.ttl))
+                            .put(&record::create(hostname, *address, &marker, self.ttl))
                             .await?;
                     }
                 }
@@ -267,41 +272,62 @@ impl MikroTik {
                 }
                 dns::Change::Address { .. } | dns::Change::Address6 { .. } => {
                     // The AAAA records are the affair of `Address6`.
-                    let aaaa = matches!(change, dns::Change::Address6 { .. });
+                    let v6 = matches!(change, dns::Change::Address6 { .. });
+                    let kind = if v6 { "AAAA" } else { "A" };
                     let mine = || {
                         records
                             .iter()
-                            .filter(|record| owner.claims(&record.comment))
+                            .filter(|record| owner.claims(&record.comment) && record.kind == kind)
                     };
-                    let Some(address) = address.filter(|address| address.is_ipv6() == aaaa) else {
+                    let wanted = addresses
+                        .iter()
+                        .copied()
+                        .filter(|address| address.is_ipv6() == v6)
+                        .collect::<Vec<_>>();
+                    if wanted.is_empty() {
                         // The other family under our marker: its records go.
-                        let kind = if aaaa { "AAAA" } else { "A" };
-                        for record in mine().filter(|record| record.kind == kind) {
+                        for record in mine() {
                             self.rest.delete(&record.id).await?;
                         }
                         continue;
-                    };
-                    // Only a record of the family of `address` is kept. One of
-                    // the other family under our marker was the affair of its
-                    // own change, and is gone from this snapshot already: a
-                    // name that changes family loses a record and gets one.
-                    let mut mine = mine().filter(|record| record.kind == record::kind(address));
-                    let Some(keep) = mine.next() else {
-                        // Not on this snapshot: the planner saw our marker.
-                        // The name is made ours all the same.
-                        self.rest
-                            .put(&record::create(hostname, address, &marker, self.ttl))
-                            .await?;
-                        continue;
-                    };
-                    if !self
-                        .rest
-                        .patch(&keep.id, &record::set_address(address, &marker))
-                        .await?
-                    {
-                        return Ok(Written::Applied(Applied::Raced));
                     }
-                    for extra in mine {
+                    // Of ours, the family ends as one record that answers
+                    // for every address wanted, and nothing else. What does
+                    // not answer as wanted is a record of ours that was
+                    // disabled, or one whose address is not wanted any more:
+                    // it is given an address wanted, or it goes.
+                    let unclaimed = |record: &Record| {
+                        record.disabled == record::Flag::Yes
+                            || !record
+                                .address
+                                .is_some_and(|address| wanted.contains(&address))
+                    };
+                    let mut to_place: Vec<&Record> =
+                        mine().filter(|record| unclaimed(record)).collect();
+                    for address in &wanted {
+                        if mine().any(|record| {
+                            record.disabled == record::Flag::No && record.address == Some(*address)
+                        }) {
+                            continue;
+                        }
+                        match to_place.pop() {
+                            Some(record) => {
+                                if !self
+                                    .rest
+                                    .patch(&record.id, &record::set_address(*address, &marker))
+                                    .await?
+                                {
+                                    return Ok(Written::Applied(Applied::Raced));
+                                }
+                            }
+                            None => {
+                                self.rest
+                                    .put(&record::create(hostname, *address, &marker, self.ttl))
+                                    .await?;
+                            }
+                        }
+                    }
+                    for extra in to_place {
                         if !self.rest.delete(&extra.id).await? {
                             return Ok(Written::Applied(Applied::Raced));
                         }
@@ -322,16 +348,33 @@ impl MikroTik {
     }
 }
 
-/// The change that writes the record of the family of `desired` anew: for a
-/// record of ours that was disabled.
-fn renew(observed: &dns::Observed, desired: Option<IpAddr>) -> dns::Change {
-    match desired {
-        Some(IpAddr::V6(_)) => dns::Change::Address6 {
+/// Whether a family is wanted: `desired` holds an address of it.
+fn family_is_wanted(desired: Option<&[IpAddr]>, v6: bool) -> bool {
+    desired.is_some_and(|desired| desired.iter().any(|address| address.is_ipv6() == v6))
+}
+
+/// Whether a static record of ours of the family is disabled by hand.
+fn disabled_of_ours(records: &[Record], owner: &Owner, v6: bool) -> bool {
+    let kind = if v6 { "AAAA" } else { "A" };
+    records.iter().any(|record| {
+        record.dynamic == record::Flag::No
+            && record.disabled == record::Flag::Yes
+            && owner.claims(&record.comment)
+            && record.kind == kind
+    })
+}
+
+/// The change that writes the records of a family anew: for records of ours
+/// that were disabled. `v6`: the family is IPv6.
+fn renew(observed: &dns::Observed, v6: bool) -> dns::Change {
+    if v6 {
+        dns::Change::Address6 {
             remove: observed.addresses_v6.clone(),
-        },
-        _ => dns::Change::Address {
+        }
+    } else {
+        dns::Change::Address {
             remove: observed.addresses.clone(),
-        },
+        }
     }
 }
 

@@ -53,6 +53,7 @@ fn service() -> crate::model::Service {
                 port: 3000,
             }),
             address: None,
+            addresses: None,
             internal: Publication {
                 enabled: true,
                 hostnames: vec![SpecHostname::new("git.example.com")],

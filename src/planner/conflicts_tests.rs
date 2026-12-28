@@ -34,6 +34,7 @@ fn exposure(
                 port: 3000,
             }),
             address: None,
+            addresses: None,
             internal: hostnames(internal),
             external: hostnames(external),
         },

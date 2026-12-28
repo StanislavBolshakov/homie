@@ -5,6 +5,7 @@ use crate::planner::dns::{Change, Decision, Observed, plan};
 
 const VIP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
 const OTHER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 11);
+const THIRD: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 12);
 const V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10);
 const OTHER_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x11);
 
@@ -44,13 +45,18 @@ fn decide(observed: &Observed) -> Decision {
     plan(
         &owner("uid-1"),
         &hostname(),
-        Some(IpAddr::V4(VIP)),
+        Some(&[IpAddr::V4(VIP)]),
         observed,
     )
 }
 
 fn decide6(observed: &Observed) -> Decision {
-    plan(&owner("uid-1"), &hostname(), Some(IpAddr::V6(V6)), observed)
+    plan(
+        &owner("uid-1"),
+        &hostname(),
+        Some(&[IpAddr::V6(V6)]),
+        observed,
+    )
 }
 
 #[test]
@@ -285,5 +291,115 @@ fn a_name_that_leaves_the_spec_loses_our_records_and_only_ours() {
     assert_eq!(
         plan(&owner("uid-1"), &hostname(), None, &Observed::free()),
         Decision::InSync
+    );
+}
+
+#[test]
+fn several_addresses_give_a_record_each_and_the_order_of_the_spec_counts_for_nothing() {
+    let both = [IpAddr::V4(VIP), IpAddr::V4(OTHER)];
+    let ours = || observed(&[VIP, OTHER], &[&owner("uid-1").marker()]);
+    // A free name: everything goes in, as one change.
+    assert_eq!(
+        plan(&owner("uid-1"), &hostname(), Some(&both), &Observed::free()),
+        Decision::Change(vec![Change::Create])
+    );
+    // Both are there: in sync, whichever way round the spec lists them.
+    for wanted in [both, [IpAddr::V4(OTHER), IpAddr::V4(VIP)]] {
+        assert_eq!(
+            plan(&owner("uid-1"), &hostname(), Some(&wanted), &ours()),
+            Decision::InSync
+        );
+    }
+    // One is missing, or one more is there: the A records become the two.
+    for there in [
+        observed(&[VIP], &[&owner("uid-1").marker()]),
+        observed(&[VIP, OTHER, THIRD], &[&owner("uid-1").marker()]),
+        observed(&[], &[&owner("uid-1").marker()]),
+    ] {
+        assert_eq!(
+            plan(&owner("uid-1"), &hostname(), Some(&both), &there),
+            replace(&there.addresses),
+            "{there:?}"
+        );
+    }
+}
+
+#[test]
+fn an_address_that_leaves_the_list_or_joins_it_changes_the_records_of_the_name() {
+    let both = [IpAddr::V4(VIP), IpAddr::V4(OTHER)];
+    // One of the two leaves: the RRset becomes the one that stays.
+    let ours = observed(&[VIP, OTHER], &[&owner("uid-1").marker()]);
+    assert_eq!(
+        plan(
+            &owner("uid-1"),
+            &hostname(),
+            Some(&[IpAddr::V4(VIP)]),
+            &ours
+        ),
+        replace(&[VIP, OTHER])
+    );
+    // One joins.
+    let one = observed(&[VIP], &[&owner("uid-1").marker()]);
+    assert_eq!(
+        plan(&owner("uid-1"), &hostname(), Some(&both), &one),
+        replace(&[VIP])
+    );
+    // An address twice in what is wanted is wanted once.
+    let twice = [IpAddr::V4(VIP), IpAddr::V4(VIP)];
+    assert_eq!(
+        plan(&owner("uid-1"), &hostname(), Some(&twice), &one),
+        Decision::InSync
+    );
+}
+
+#[test]
+fn addresses_of_both_families_give_records_of_both_and_a_family_that_leaves_goes() {
+    let both = [IpAddr::V4(VIP), IpAddr::V6(V6)];
+    let ours = Observed {
+        addresses: vec![VIP],
+        addresses_v6: vec![V6],
+        markers: vec![owner("uid-1").marker()],
+        taken: false,
+    };
+    // A free name: one change, and the provider writes both families.
+    assert_eq!(
+        plan(&owner("uid-1"), &hostname(), Some(&both), &Observed::free()),
+        Decision::Change(vec![Change::Create])
+    );
+    assert_eq!(
+        plan(&owner("uid-1"), &hostname(), Some(&both), &ours),
+        Decision::InSync
+    );
+    // Only the IPv4 address was there: the AAAA record comes, and nothing
+    // else is touched.
+    let was4 = observed(&[VIP], &[&owner("uid-1").marker()]);
+    assert_eq!(
+        plan(&owner("uid-1"), &hostname(), Some(&both), &was4),
+        replace6(&[])
+    );
+    // The IPv6 address leaves the list: its records go, and the A records
+    // stay as they are.
+    assert_eq!(
+        plan(
+            &owner("uid-1"),
+            &hostname(),
+            Some(&[IpAddr::V4(VIP)]),
+            &ours
+        ),
+        replace6(&[V6])
+    );
+    // The IPv4 address leaves: the A records go, and no AAAA record is
+    // written by that.
+    assert_eq!(
+        plan(&owner("uid-1"), &hostname(), Some(&[IpAddr::V6(V6)]), &ours),
+        replace(&[VIP])
+    );
+    // From IPv4 alone to IPv6 alone: the family that is left goes first.
+    assert_eq!(
+        plan(&owner("uid-1"), &hostname(), Some(&[IpAddr::V6(V6)]), &was4),
+        Decision::Change(vec![
+            Change::Address { remove: vec![VIP] },
+            Change::Address6 { remove: Vec::new() }
+        ])
     );
 }

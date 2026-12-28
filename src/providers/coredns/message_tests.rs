@@ -73,7 +73,7 @@ fn a_creation_is_one_update_that_requires_the_name_to_be_free() {
         &zone(),
         &owner(),
         &hostname(),
-        Some(WANTED),
+        &[WANTED],
         &[Change::Create],
         TTL,
     );
@@ -108,7 +108,7 @@ fn an_ipv6_address_is_one_aaaa_record_next_to_the_marker() {
         &zone(),
         &owner(),
         &hostname(),
-        Some(wanted),
+        &[wanted],
         &[Change::Create],
         TTL,
     );
@@ -137,7 +137,7 @@ fn the_records_of_the_other_family_go_when_the_name_changes_family() {
         &zone(),
         &owner(),
         &hostname(),
-        Some(wanted),
+        &[wanted],
         &[
             Change::Address { remove: vec![VIP] },
             Change::Address6 { remove: vec![] },
@@ -164,7 +164,7 @@ fn replacing_the_address_requires_our_record_and_deletes_the_rrset_first() {
         &zone(),
         &owner(),
         &hostname(),
-        Some(WANTED),
+        &[WANTED],
         &[Change::Address {
             remove: vec![Ipv4Addr::new(192, 0, 2, 11)],
         }],
@@ -182,7 +182,7 @@ fn a_record_gone_under_our_marker_is_created_like_on_a_free_name() {
         &zone(),
         &owner(),
         &hostname(),
-        Some(WANTED),
+        &[WANTED],
         &[Change::Address { remove: vec![] }],
         TTL,
     );
@@ -196,7 +196,7 @@ fn an_adoption_replaces_the_old_marker_by_its_data_and_leaves_other_records() {
         &zone(),
         &owner(),
         &hostname(),
-        None,
+        &[],
         &[Change::Adopt {
             previous: "homie/owner=home-1/git/git/uid-0".to_owned(),
         }],
@@ -227,7 +227,7 @@ fn a_removal_deletes_the_address_and_our_markers_and_no_other_txt() {
         &zone(),
         &owner(),
         &hostname(),
-        None,
+        &[],
         &[Change::Remove {
             markers: vec!["homie/owner=home-1/git/git/uid-1".to_owned()],
         }],
@@ -352,7 +352,7 @@ fn a_marker_longer_than_one_character_string_is_split_and_read_back() {
         &zone(),
         &owner,
         &hostname(),
-        Some(WANTED),
+        &[WANTED],
         &[Change::Create],
         TTL,
     );
@@ -378,7 +378,7 @@ fn a_marker_longer_than_one_character_string_is_split_and_read_back() {
         &zone(),
         &owner,
         &hostname(),
-        None,
+        &[],
         &[Change::Adopt {
             previous: marker.clone(),
         }],
@@ -394,4 +394,98 @@ fn a_marker_longer_than_one_character_string_is_split_and_read_back() {
         marker_record.data,
         "the deletion matches the record that was written"
     );
+}
+
+#[test]
+fn several_addresses_give_a_record_each_and_a_change_takes_its_family_alone() {
+    let other = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 11));
+    let v6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10));
+    // The IPv6 address comes first in the list: the A records come first
+    // all the same.
+    let wanted = [v6, WANTED, other];
+    let of = |message: &hickory_net::proto::op::Message| {
+        message
+            .updates()
+            .iter()
+            .map(|record| (shape(record).1, record.data.clone()))
+            .collect::<Vec<_>>()
+    };
+
+    // A creation: a record for every address, and the marker.
+    let created = message::update(
+        &zone(),
+        &owner(),
+        &hostname(),
+        &wanted,
+        &[Change::Create],
+        TTL,
+    );
+    assert_eq!(
+        of(&created),
+        [
+            (RecordType::A, RData::A(A(VIP))),
+            (RecordType::A, RData::A(A(Ipv4Addr::new(192, 0, 2, 11)))),
+            (
+                RecordType::AAAA,
+                RData::AAAA(AAAA(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10)))
+            ),
+            (RecordType::TXT, txt(&owner().marker())),
+        ]
+    );
+
+    // A change of the A records deletes the RRset and writes the two IPv4
+    // addresses, and no AAAA.
+    let replaced = message::update(
+        &zone(),
+        &owner(),
+        &hostname(),
+        &wanted,
+        &[Change::Address { remove: vec![VIP] }],
+        TTL,
+    );
+    assert_eq!(shape(&replaced.answers[0]), (DNSClass::ANY, RecordType::A));
+    assert_eq!(replaced.updates().len(), 3);
+    assert_eq!(
+        shape(&replaced.updates()[0]),
+        (DNSClass::ANY, RecordType::A)
+    );
+    assert_eq!(
+        of(&replaced)[1..],
+        [
+            (RecordType::A, RData::A(A(VIP))),
+            (RecordType::A, RData::A(A(Ipv4Addr::new(192, 0, 2, 11)))),
+        ]
+    );
+
+    // A change of the AAAA records writes the IPv6 address and no A record.
+    let replaced6 = message::update(
+        &zone(),
+        &owner(),
+        &hostname(),
+        &wanted,
+        &[Change::Address6 { remove: vec![] }],
+        TTL,
+    );
+    assert_eq!(
+        shape(&replaced6.answers[0]),
+        (DNSClass::NONE, RecordType::AAAA)
+    );
+    assert_eq!(of(&replaced6).len(), 1);
+    assert_eq!(shape(&replaced6.updates()[0]).1, RecordType::AAAA);
+
+    // The list lost its IPv6 address: the AAAA records go, and nothing takes
+    // their place.
+    let gone = message::update(
+        &zone(),
+        &owner(),
+        &hostname(),
+        &[WANTED, other],
+        &[Change::Address6 {
+            remove: vec![Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10)],
+        }],
+        TTL,
+    );
+    assert_eq!(shape(&gone.answers[0]), (DNSClass::ANY, RecordType::AAAA));
+    assert_eq!(gone.updates().len(), 1);
+    assert_eq!(shape(&gone.updates()[0]), (DNSClass::ANY, RecordType::AAAA));
 }

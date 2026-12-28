@@ -51,6 +51,7 @@ pub fn exposure(internal: &[&str], external: &[&str]) -> Exposure {
                 port: 3000,
             }),
             address: None,
+            addresses: None,
             internal: publication(internal),
             external: publication(external),
         },

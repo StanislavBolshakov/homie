@@ -3,10 +3,13 @@
 //! This is the only place where the two meet. Everything below the model
 //! works on [`ExposureModel`] and never sees a Kubernetes type again.
 
+use std::net::IpAddr;
+
 use kube::{Resource, ResourceExt};
 use thiserror::Error;
 
-use crate::api::Exposure;
+use crate::api::exposure::MAX_ADDRESSES;
+use crate::api::{Exposure, SpecAddress};
 use crate::model::{
     ExposureModel, Hostname, HostnameError, Owner, Publication, Scope, Service, ServiceError,
     Target,
@@ -24,24 +27,53 @@ pub enum ConvertError {
     /// The object has no `metadata.name`.
     #[error("the Exposure has no name")]
     MissingName,
-    /// Neither `spec.serviceRef` nor `spec.address`.
-    #[error("neither spec.serviceRef nor spec.address is set: exactly one of them is")]
+    /// None of `spec.serviceRef`, `spec.address` and `spec.addresses`.
+    #[error(
+        "none of spec.serviceRef, spec.address and spec.addresses is set: exactly one of them is"
+    )]
     NoTarget,
-    /// Both `spec.serviceRef` and `spec.address`.
-    #[error("spec.serviceRef and spec.address are both set: exactly one of them is")]
-    TwoTargets,
+    /// More than one of `spec.serviceRef`, `spec.address` and `spec.addresses`.
+    #[error(
+        "more than one of spec.serviceRef, spec.address and spec.addresses is set: exactly one of them is"
+    )]
+    SeveralTargets,
     /// `spec.serviceRef` is not a valid reference.
     #[error("the service reference is not valid: {0}")]
     Service(#[source] ServiceError),
     /// `spec.address` is not an IPv4 or an IPv6 address.
     #[error("spec.address {0:?} is not an IPv4 or an IPv6 address")]
     InvalidAddress(String),
-    /// `spec.address` with the external publication on: an address publishes
-    /// inside only.
+    /// An address of `spec.addresses` is not an IPv4 or an IPv6 address.
+    #[error("spec.addresses[{index}] {address:?} is not an IPv4 or an IPv6 address")]
+    InvalidListedAddress {
+        /// Where it is in the list.
+        index: usize,
+        /// The address as it was written.
+        address: String,
+    },
+    /// `spec.addresses` is there and holds nothing.
+    #[error("spec.addresses is empty: at least one address is needed")]
+    NoAddresses,
+    /// An address, alone or in the list, with the external publication on:
+    /// an address publishes inside only.
     #[error(
-        "an Exposure with spec.address publishes inside only: the external publication is not allowed with it"
+        "an Exposure with spec.address or spec.addresses publishes inside only: the external publication is not allowed with it"
     )]
     ExternalWithAddress,
+    /// `spec.addresses` lists an address twice. The API server refuses a
+    /// duplicate by its text (`x-kubernetes-list-type: set`); the model
+    /// refuses one by what it means, so two ways of writing one address are
+    /// one address.
+    #[error("spec.addresses lists {0} twice")]
+    DuplicateAddress(String),
+    /// The spec lists more addresses than the schema allows.
+    #[error("spec.addresses lists {count} addresses: at most {max}")]
+    TooManyAddresses {
+        /// How many there are.
+        count: usize,
+        /// The bound of the schema.
+        max: usize,
+    },
     /// A hostname of the spec is not accepted by the model.
     #[error("the {scope} publication has an invalid hostname: {source}")]
     InvalidHostname {
@@ -80,7 +112,7 @@ pub enum ConvertError {
 /// `cluster` is the `clusterId` of the controller configuration: the first
 /// part of the owner identity. The result is valid by construction: the
 /// hostname rules are enforced here, and so is the choice between a
-/// Service and an address. An Exposure with both publications off is a
+/// Service and addresses. An Exposure with both publications off is a
 /// model with no publication.
 pub fn to_model(exposure: &Exposure, cluster: &str) -> Result<ExposureModel, ConvertError> {
     let meta = exposure.meta();
@@ -130,23 +162,64 @@ pub fn to_model(exposure: &Exposure, cluster: &str) -> Result<ExposureModel, Con
 }
 
 /// What the names of the Exposure lead to: the Service of `spec.serviceRef`,
-/// or the address of `spec.address`. Exactly one of them.
+/// the address of `spec.address`, or the addresses of `spec.addresses`.
+/// Exactly one of the three fields is set.
 fn target(exposure: &Exposure) -> Result<Target, ConvertError> {
-    let external = exposure.spec.external.enabled;
-    match (&exposure.spec.service_ref, &exposure.spec.address) {
-        (Some(service), None) => Service::new(&service.name, service.port)
+    let spec = &exposure.spec;
+    match (&spec.service_ref, &spec.address, &spec.addresses) {
+        (Some(service), None, None) => Service::new(&service.name, service.port)
             .map(Target::Service)
             .map_err(ConvertError::Service),
-        (None, Some(address)) => {
-            if external {
-                return Err(ConvertError::ExternalWithAddress);
-            }
-            match address.parse() {
-                Some(address) => Ok(Target::Address(address)),
-                None => Err(ConvertError::InvalidAddress(address.as_str().to_owned())),
-            }
+        (None, Some(address), None) => {
+            inside_only(exposure)?;
+            address
+                .parse()
+                .map(|address| Target::Addresses(vec![address]))
+                .ok_or_else(|| ConvertError::InvalidAddress(address.as_str().to_owned()))
         }
-        (Some(_), Some(_)) => Err(ConvertError::TwoTargets),
-        (None, None) => Err(ConvertError::NoTarget),
+        (None, None, Some(list)) => {
+            inside_only(exposure)?;
+            addresses(list).map(Target::Addresses)
+        }
+        (None, None, None) => Err(ConvertError::NoTarget),
+        _ => Err(ConvertError::SeveralTargets),
     }
+}
+
+/// An Exposure that names an address publishes inside only. The refusal of
+/// the address wins over what is wrong with a publication: the combination
+/// is refused altogether.
+fn inside_only(exposure: &Exposure) -> Result<(), ConvertError> {
+    if exposure.spec.external.enabled {
+        Err(ConvertError::ExternalWithAddress)
+    } else {
+        Ok(())
+    }
+}
+
+/// The addresses of `spec.addresses`: parsed, in the order of the spec, and
+/// no more than the schema allows.
+fn addresses(list: &[SpecAddress]) -> Result<Vec<IpAddr>, ConvertError> {
+    if list.is_empty() {
+        return Err(ConvertError::NoAddresses);
+    }
+    let count = list.len();
+    let max = MAX_ADDRESSES;
+    if count > max {
+        return Err(ConvertError::TooManyAddresses { count, max });
+    }
+    let mut addresses = Vec::with_capacity(count);
+    for (index, text) in list.iter().enumerate() {
+        let address = text
+            .parse()
+            .ok_or_else(|| ConvertError::InvalidListedAddress {
+                index,
+                address: text.as_str().to_owned(),
+            })?;
+        if addresses.contains(&address) {
+            return Err(ConvertError::DuplicateAddress(text.as_str().to_owned()));
+        }
+        addresses.push(address);
+    }
+    Ok(addresses)
 }

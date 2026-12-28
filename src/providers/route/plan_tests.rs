@@ -36,6 +36,7 @@ fn model(hostnames: &[&str]) -> ExposureModel {
                 port: 3000,
             }),
             address: None,
+            addresses: None,
             internal: Publication {
                 enabled: true,
                 hostnames: hostnames

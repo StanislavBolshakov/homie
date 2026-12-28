@@ -68,12 +68,16 @@ pub struct ServiceRef {
 /// of four hexadecimal digits and a dotted IPv4 address, written out in full.
 pub const MAX_ADDRESS_LEN: usize = 45;
 
+/// How many addresses one Exposure may name.
+pub const MAX_ADDRESSES: usize = 32;
+
 /// An address as it is written in the spec: an IPv4 or an IPv6 address, and
 /// nothing else: no prefix, no zone, no port.
 ///
-/// The schema says `format: ip`, which the API server does not check:
-/// [`to_model`](crate::api::to_model) parses it, and an Exposure whose
-/// address is not one is refused there, in its conditions.
+/// The schema says `format: ip`, which the API server does not check: a
+/// rule of the CRD does, with `isIP`. [`to_model`](crate::api::to_model)
+/// parses the address all the same, and an Exposure whose address is not one
+/// is refused there, in its conditions.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -150,31 +154,54 @@ pub struct Publication {
     // use it. The list is a set: the API server rejects a
     // duplicate by itself, and says which one.
     //
-    // A Service or an address: the two are exclusive, and one is needed.
-    // `kubectl apply` without `--server-side` removes a field by setting it
-    // to `null`: the API server treats a null value as an absent field in a
-    // rule. A rule does not compare a string with `null`: the API server
-    // refuses to compile that.
-    validation = Rule::new("has(self.spec.serviceRef) != has(self.spec.address)")
-    .message("exactly one of spec.serviceRef and spec.address is required")
-    .reason(Reason::FieldValueRequired),
-    // An address publishes inside only.
+    // A Service or addresses: the two are exclusive, and one of the three
+    // fields is needed. `kubectl apply` without `--server-side` removes a
+    // field by setting it to `null`: the API server treats a null value as an
+    // absent field in a rule. A rule does not compare a string with `null`:
+    // the API server refuses to compile that.
     validation = Rule::new(
-        "!has(self.spec.address) \
+        "(has(self.spec.serviceRef) ? 1 : 0) \
+         + (has(self.spec.address) ? 1 : 0) \
+         + (has(self.spec.addresses) ? 1 : 0) == 1"
+    )
+    .message("exactly one of spec.serviceRef, spec.address and spec.addresses is required")
+    .reason(Reason::FieldValueRequired),
+    // Addresses publish inside only.
+    validation = Rule::new(
+        "(!has(self.spec.address) && !has(self.spec.addresses)) \
          || !(has(self.spec.external) && self.spec.external.enabled)"
     )
-    .message("an Exposure with spec.address publishes inside only: the external publication is not allowed with it")
+    .message("an Exposure with spec.address or spec.addresses publishes inside only: the external publication is not allowed with it")
     .reason(Reason::FieldValueForbidden),
+    // Every address is an IP address. The `format` of the schema says it,
+    // and the API server checks no format: this rule does. The list is a set,
+    // and the API server refuses a duplicate by itself.
+    validation = Rule::new(
+        "(!has(self.spec.address) || isIP(self.spec.address)) \
+         && (!has(self.spec.addresses) || self.spec.addresses.all(a, isIP(a)))"
+    )
+    .message("every address of the spec is an IPv4 or an IPv6 address, and nothing else: no prefix, no zone, no port")
+    .reason(Reason::FieldValueInvalid),
 )]
 pub struct ExposureSpec {
-    /// The Service to publish. Exactly one of `serviceRef` and `address`.
+    /// The Service to publish. Exactly one of `serviceRef`, `address` and
+    /// `addresses`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_ref: Option<ServiceRef>,
     /// An address the names resolve to, in the cluster or out of it: DNS
     /// records only, no Service to look for, no route. IPv4 or IPv6. Exactly
-    /// one of `serviceRef` and `address`; `external` stays off with it.
+    /// one of `serviceRef`, `address` and `addresses`; `external` stays off
+    /// with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<SpecAddress>,
+    /// Several addresses the names resolve to, each as `address`: an `A`
+    /// record for every IPv4 address of the list and an `AAAA` record for
+    /// every IPv6 one, at each hostname of the publication. Unique, at most
+    /// 32. Exactly one of `serviceRef`, `address` and `addresses`; `external`
+    /// stays off with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = MAX_ADDRESSES), extend("x-kubernetes-list-type" = "set"))]
+    pub addresses: Option<Vec<SpecAddress>>,
     /// Inside: the internal entry point and the internal address.
     #[serde(default, deserialize_with = "null_is_absent")]
     pub internal: Publication,

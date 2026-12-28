@@ -165,6 +165,7 @@ async fn an_emitter_that_is_off_writes_nothing_and_one_that_is_on_is_ready() {
                 port: 3000,
             }),
             address: None,
+            addresses: None,
             internal: Publication {
                 enabled: true,
                 hostnames: vec![SpecHostname::new("git.example.com")],

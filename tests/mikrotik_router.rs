@@ -114,7 +114,13 @@ async fn reconcile(
     desired: Option<Ipv4Addr>,
 ) -> (Decision, bool) {
     provider
-        .reconcile(owner, name, desired.map(std::net::IpAddr::V4))
+        .reconcile(
+            owner,
+            name,
+            desired
+                .map(|address| vec![std::net::IpAddr::V4(address)])
+                .as_deref(),
+        )
         .await
         .expect("the provider answers")
 }
@@ -252,7 +258,7 @@ async fn against_a_real_router_the_provider_creates_replaces_adopts_enables_and_
     .expect("a record of somebody else is made by hand");
     assert_eq!(kept(&hand, name.as_str()).await.len(), 2);
     let blocked = provider
-        .reconcile(&owner("uid-2"), name, Some(std::net::IpAddr::V4(OTHER)))
+        .reconcile(&owner("uid-2"), name, Some(&[std::net::IpAddr::V4(OTHER)]))
         .await
         .expect("the provider answers");
     assert!(
@@ -305,7 +311,7 @@ async fn against_a_real_router_the_provider_creates_replaces_adopts_enables_and_
         "the provider sees the record, whatever the case of its name"
     );
     let refused = provider
-        .reconcile(&owner("uid-2"), name, Some(std::net::IpAddr::V4(VIP)))
+        .reconcile(&owner("uid-2"), name, Some(&[std::net::IpAddr::V4(VIP)]))
         .await
         .expect("the provider answers");
     assert!(
@@ -358,7 +364,7 @@ async fn against_a_real_router_the_provider_creates_replaces_adopts_enables_and_
     const V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 10);
     assert_eq!(
         provider
-            .reconcile(&long, name, Some(V6.into()))
+            .reconcile(&long, name, Some(&[V6.into()]))
             .await
             .expect("the provider answers"),
         (Decision::InSync, true)
@@ -377,7 +383,7 @@ async fn against_a_real_router_the_provider_creates_replaces_adopts_enables_and_
     );
     assert_eq!(
         provider
-            .reconcile(&long, name, Some(V6.into()))
+            .reconcile(&long, name, Some(&[V6.into()]))
             .await
             .expect("the provider answers"),
         (Decision::InSync, false),
@@ -387,7 +393,7 @@ async fn against_a_real_router_the_provider_creates_replaces_adopts_enables_and_
     // Back to IPv4: the AAAA record goes, an A record comes.
     assert_eq!(
         provider
-            .reconcile(&long, name, Some(VIP.into()))
+            .reconcile(&long, name, Some(&[VIP.into()]))
             .await
             .expect("the provider answers"),
         (Decision::InSync, true)

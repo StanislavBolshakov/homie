@@ -140,21 +140,28 @@ fn publication_is_found_by_scope() {
 }
 
 #[test]
-fn the_target_is_a_service_or_an_address() {
+fn the_target_is_a_service_or_addresses() {
     let vip = Ipv4Addr::new(192, 0, 2, 10);
     let service = Target::Service(Service::new("forgejo", 3000).unwrap());
     assert_eq!(service.service().map(|service| service.port), Some(3000));
     assert_eq!(
-        service.address(vip),
-        IpAddr::V4(vip),
+        service.addresses(vip),
+        [IpAddr::V4(vip)],
         "a Service is the VIP"
     );
 
-    let v6 = Target::Address(IpAddr::V6(Ipv6Addr::LOCALHOST));
+    let v6 = Target::Addresses(vec![IpAddr::V6(Ipv6Addr::LOCALHOST)]);
     assert_eq!(v6.service(), None, "an address is no Service");
-    assert_eq!(v6.address(vip), IpAddr::V6(Ipv6Addr::LOCALHOST));
-    let v4 = Target::Address(IpAddr::V4(vip));
-    assert_eq!(v4.address(Ipv4Addr::LOCALHOST), IpAddr::V4(vip));
+    assert_eq!(v6.addresses(vip), [IpAddr::V6(Ipv6Addr::LOCALHOST)]);
+    let v4 = Target::Addresses(vec![IpAddr::V4(vip)]);
+    assert_eq!(v4.addresses(Ipv4Addr::LOCALHOST), [IpAddr::V4(vip)]);
+    // Several, of both families: what the spec says, in its order, whatever
+    // the VIP is.
+    let both = Target::Addresses(vec![IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V4(vip)]);
+    assert_eq!(
+        both.addresses(Ipv4Addr::LOCALHOST),
+        [IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V4(vip)]
+    );
 }
 
 #[test]

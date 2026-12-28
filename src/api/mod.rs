@@ -8,6 +8,9 @@ pub mod convert;
 pub mod exposure;
 
 #[cfg(test)]
+mod addresses_tests;
+
+#[cfg(test)]
 mod conditions_tests;
 
 #[cfg(test)]
@@ -23,8 +26,8 @@ pub use conditions::PartState;
 pub use convert::{ConvertError, to_model};
 pub use exposure::{
     EXTERNAL, Exposure, ExposureSpec, ExposureStatus, HOSTNAME_PATTERN, INTERNAL, MAX_ADDRESS_LEN,
-    MAX_HOSTNAMES, Publication, PublishedName, SERVICE_NAME_PATTERN, ServiceRef, SpecAddress,
-    SpecHostname,
+    MAX_ADDRESSES, MAX_HOSTNAMES, Publication, PublishedName, SERVICE_NAME_PATTERN, ServiceRef,
+    SpecAddress, SpecHostname,
 };
 
 /// The CRD of the `Exposure`, as JSON: what `homie crd` prints, and what is

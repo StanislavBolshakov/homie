@@ -1,0 +1,22 @@
+# An Exposure that names several addresses: a name that resolves to each of
+# them, the nodes of a cluster for example. No Service, no route, no check:
+# every DNS provider gets a record for each address, an `A` record for an
+# IPv4 address or an `AAAA` record for an IPv6 one. Inside only: an external
+# publication is refused with addresses.
+apiVersion: homie.twistedminds.ru/v1alpha1
+kind: Exposure
+metadata:
+  name: nodes
+  namespace: infra
+spec:
+  addresses:
+    - 192.0.2.11
+    - 192.0.2.12
+    - 192.0.2.13
+  internal:
+    enabled: true
+    hostnames:
+      - node.home.example.com
+  external:
+    enabled: false
+    hostnames: []

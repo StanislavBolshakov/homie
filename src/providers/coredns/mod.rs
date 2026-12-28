@@ -39,39 +39,40 @@ use exchange::Key;
 const ATTEMPTS: usize = 3;
 
 /// Whether `changes` remove the records of an address family that the pass
-/// does not write. The marker is one TXT for the whole name: an address
-/// record under it cannot be told from one of homie's, and a record of the
-/// administrator is never deleted.
+/// does not write: a family none of whose addresses is wanted. The marker is
+/// one TXT for the whole name: an address record under it cannot be told
+/// from one of homie's, and a record of the administrator is never deleted.
 ///
-/// The removal goes only in the message that writes the wanted family, a
+/// The removal goes only in the message that writes a wanted family, a
 /// change of family by homie itself. While the wanted family answers as it
 /// must, the removal stands alone, and the change is refused as a conflict.
-fn family_removal_alone(desired: Option<IpAddr>, changes: &[dns::Change]) -> bool {
-    let writes = |change: &dns::Change| match desired {
-        Some(IpAddr::V4(_)) => {
-            matches!(change, dns::Change::Address { .. } | dns::Change::Create)
-        }
-        Some(IpAddr::V6(_)) => {
-            matches!(change, dns::Change::Address6 { .. } | dns::Change::Create)
-        }
-        None => false,
+fn family_removal_alone(desired: Option<&[IpAddr]>, changes: &[dns::Change]) -> bool {
+    let Some(desired) = desired else {
+        return false;
     };
-    let removes_the_other = |change: &dns::Change| {
-        matches!(
-            (desired, change),
-            (Some(IpAddr::V6(_)), dns::Change::Address { .. })
-                | (Some(IpAddr::V4(_)), dns::Change::Address6 { .. })
-        )
+    let wanted = |v6: bool| desired.iter().any(|address| address.is_ipv6() == v6);
+    // A creation writes every family that is wanted.
+    let writes = |change: &dns::Change| match change {
+        dns::Change::Create => true,
+        dns::Change::Address { .. } => wanted(false),
+        dns::Change::Address6 { .. } => wanted(true),
+        dns::Change::Adopt { .. } | dns::Change::Remove { .. } => false,
+    };
+    let removes_the_other = |change: &dns::Change| match change {
+        dns::Change::Address { .. } => !wanted(false),
+        dns::Change::Address6 { .. } => !wanted(true),
+        dns::Change::Create | dns::Change::Adopt { .. } | dns::Change::Remove { .. } => false,
     };
     changes.iter().any(removes_the_other) && !changes.iter().any(writes)
 }
 
 /// Why a pass does not write what the planner planned: the records of the
 /// other family cannot be told from those of the administrator.
-fn family_removal_conflict(hostname: &Hostname, desired: Option<IpAddr>) -> String {
-    let other = match desired {
-        Some(IpAddr::V4(_)) => "AAAA",
-        _ => "A",
+fn family_removal_conflict(hostname: &Hostname, desired: Option<&[IpAddr]>) -> String {
+    let other = if desired.is_some_and(|desired| desired.iter().any(IpAddr::is_ipv4)) {
+        "AAAA"
+    } else {
+        "A"
     };
     format!(
         "{hostname} has {other} records under the marker of homie, and the pass does not write {other}: a record of the administrator cannot be told from one of homie, so it is left alone"
@@ -154,10 +155,10 @@ impl CoreDns {
         zone: &Zone,
         owner: &Owner,
         hostname: &Hostname,
-        address: Option<IpAddr>,
+        addresses: &[IpAddr],
         changes: &[dns::Change],
     ) -> Result<Applied, ProviderError> {
-        let update = message::update(zone, owner, hostname, address, changes, self.ttl);
+        let update = message::update(zone, owner, hostname, addresses, changes, self.ttl);
         let answer = exchange::ask(
             &self.runtime,
             self.server,
@@ -175,7 +176,7 @@ impl CoreDns {
         &self,
         owner: &Owner,
         hostname: &Hostname,
-        desired: Option<IpAddr>,
+        desired: Option<&[IpAddr]>,
     ) -> Result<(Decision, bool), ProviderError> {
         let Some(zone) = self.zone_of(hostname) else {
             return Ok((Decision::NotManaged, false));
@@ -193,7 +194,7 @@ impl CoreDns {
                 ));
             }
             match self
-                .update(zone, owner, hostname, desired, &changes)
+                .update(zone, owner, hostname, desired.unwrap_or(&[]), &changes)
                 .await?
             {
                 Applied::Done => return Ok((Decision::InSync, true)),

@@ -420,6 +420,7 @@ fn a_new_object_has_no_status_and_no_condition() {
                 port: 3000,
             }),
             address: None,
+            addresses: None,
             internal: Publication {
                 enabled: true,
                 hostnames: vec![SpecHostname::new("git.example.com")],

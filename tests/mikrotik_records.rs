@@ -4,10 +4,10 @@
 
 mod common;
 
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use common::mikrotik::{Lab, OTHER, VIP, hostname, owner, reconcile};
-use common::router::MENU;
+use common::router::{MENU, Router};
 use homie::planner::dns::{Decision, Observed};
 use serde_json::json;
 
@@ -142,7 +142,7 @@ async fn a_name_that_changes_family_loses_its_record_and_gets_one_of_the_other_k
     let name = hostname("git");
     assert_eq!(
         provider
-            .reconcile(&owner("uid-1"), &name, Some(v6))
+            .reconcile(&owner("uid-1"), &name, Some(&[v6]))
             .await
             .unwrap(),
         (Decision::InSync, true)
@@ -155,7 +155,7 @@ async fn a_name_that_changes_family_loses_its_record_and_gets_one_of_the_other_k
         let before = router.requests().len();
         assert_eq!(
             provider
-                .reconcile(&owner("uid-1"), &name, Some(wanted))
+                .reconcile(&owner("uid-1"), &name, Some(&[wanted]))
                 .await
                 .unwrap(),
             (Decision::InSync, true)
@@ -219,4 +219,135 @@ async fn two_reconciles_at_once_take_turns_on_the_router() {
     );
     assert_eq!(router.count("one.home.example.com"), 1);
     assert_eq!(router.count("two.home.example.com"), 1);
+}
+
+#[tokio::test]
+async fn several_addresses_give_a_record_each_and_the_list_changes_one_record_at_a_time() {
+    let lab = Lab::shared();
+    let router = lab.router().await;
+    let provider = lab.provider(&router, 5);
+    let name = hostname("git");
+    let third = Ipv4Addr::new(192, 0, 2, 12);
+    let both: Vec<IpAddr> = [VIP, OTHER].into_iter().map(IpAddr::V4).collect();
+    let one: Vec<IpAddr> = vec![IpAddr::V4(VIP)];
+    let others: Vec<IpAddr> = [OTHER, third].into_iter().map(IpAddr::V4).collect();
+    let said = [
+        (VIP.to_string(), marker("uid-1")),
+        (OTHER.to_string(), marker("uid-1")),
+    ];
+
+    // Create: a read and two PUTs.
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&both))
+            .await
+            .unwrap(),
+        (Decision::InSync, true)
+    );
+    assert_eq!(router.records(NAME), said);
+
+    // In sync: nothing is written.
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&both))
+            .await
+            .unwrap(),
+        (Decision::InSync, false)
+    );
+    assert_eq!(router.writes(), 2, "only the two creations wrote");
+
+    // One address leaves: a read and a DELETE, and the record that stays is
+    // not asked for.
+    let before = router.requests().len();
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&one))
+            .await
+            .unwrap(),
+        (Decision::InSync, true)
+    );
+    assert_eq!(methods_since(&router, before), ["GET", "DELETE"]);
+    assert_eq!(router.records(NAME), said[..1]);
+
+    // Two others are wanted: the record there is given one of them, and the
+    // other is made.
+    let before = router.requests().len();
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&others))
+            .await
+            .unwrap(),
+        (Decision::InSync, true)
+    );
+    assert_eq!(methods_since(&router, before), ["GET", "PATCH", "PUT"]);
+    assert_eq!(
+        router.records(NAME),
+        [
+            (OTHER.to_string(), marker("uid-1")),
+            (third.to_string(), marker("uid-1"))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn addresses_of_both_families_give_an_a_and_an_aaaa_record_and_either_can_leave() {
+    let lab = Lab::shared();
+    let router = lab.router().await;
+    let provider = lab.provider(&router, 5);
+    let name = hostname("git");
+    let v6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 10));
+    let both = vec![IpAddr::V4(VIP), v6];
+    let only4 = vec![IpAddr::V4(VIP)];
+    let only6 = vec![v6];
+
+    // Create: a read, an A record and an AAAA record.
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&both))
+            .await
+            .unwrap(),
+        (Decision::InSync, true)
+    );
+    assert_eq!(methods_since(&router, 0), ["GET", "PUT", "PUT"]);
+    assert_eq!(
+        router.records(NAME),
+        [
+            (VIP.to_string(), marker("uid-1")),
+            (v6.to_string(), marker("uid-1"))
+        ]
+    );
+
+    // The IPv6 address leaves: the AAAA record goes by its id, and the A
+    // record is not touched.
+    let before = router.requests().len();
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&only4))
+            .await
+            .unwrap(),
+        (Decision::InSync, true)
+    );
+    assert_eq!(methods_since(&router, before), ["GET", "DELETE"]);
+    assert_eq!(router.records(NAME), [(VIP.to_string(), marker("uid-1"))]);
+
+    // And the IPv4 one leaves.
+    let before = router.requests().len();
+    assert_eq!(
+        provider
+            .reconcile(&owner("uid-1"), &name, Some(&only6))
+            .await
+            .unwrap(),
+        (Decision::InSync, true)
+    );
+    assert_eq!(methods_since(&router, before), ["GET", "DELETE", "PUT"]);
+    assert_eq!(router.records(NAME), [(v6.to_string(), marker("uid-1"))]);
+    assert_eq!(router.count(NAME), 1);
+}
+
+/// The methods of the requests the router had since `before`.
+fn methods_since(router: &Router, before: usize) -> Vec<String> {
+    router.requests()[before..]
+        .iter()
+        .map(|request| request.method.clone())
+        .collect()
 }

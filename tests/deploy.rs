@@ -17,9 +17,10 @@ use serde_json::{Value, json};
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// What goes to a cluster, or is copied into what goes to a cluster: every
 /// file, and nothing else is committed under `deploy/`.
-const COMMITTED: [&str; 12] = [
+const COMMITTED: [&str; 13] = [
     "deploy/examples/configmap.example.yaml",
     "deploy/examples/exposure-address.yaml",
+    "deploy/examples/exposure-addresses.yaml",
     "deploy/examples/exposure.yaml",
     "deploy/examples/flux/gitrepository.yaml",
     "deploy/examples/flux/homie.yaml",
@@ -233,11 +234,31 @@ fn the_example_of_an_address_is_a_well_formed_object() {
     // Records only: no Service, and nothing published outside.
     assert!(model.target.service().is_none());
     let wanted: IpAddr = "192.0.2.10".parse().expect("an address");
-    assert_eq!(model.target.address(Ipv4Addr::LOCALHOST), wanted);
+    assert_eq!(model.target.addresses(Ipv4Addr::LOCALHOST), [wanted]);
     assert_eq!(model.publications.len(), 1);
     assert_eq!(
         model.publications[0].hostnames[0].as_str(),
         "host-01.home.example.com"
+    );
+}
+
+#[test]
+fn the_example_of_several_addresses_is_a_well_formed_object() {
+    let mut exposure: Exposure =
+        serde_saphyr::from_str(&read("deploy/examples/exposure-addresses.yaml"))
+            .expect("the example is an Exposure");
+    assert_eq!(exposure.namespace().as_deref(), Some("infra"));
+    exposure.meta_mut().uid = Some("uid-of-the-example".to_owned());
+    let model = to_model(&exposure, "home-1").expect("the example is a model");
+    // One address of the spec, none: the list is the target.
+    assert!(exposure.spec.address.is_none() && exposure.spec.service_ref.is_none());
+    let wanted = ["192.0.2.11", "192.0.2.12", "192.0.2.13"]
+        .map(|text| text.parse::<IpAddr>().expect("an address"));
+    assert_eq!(model.target.addresses(Ipv4Addr::LOCALHOST), wanted);
+    assert_eq!(model.publications.len(), 1);
+    assert_eq!(
+        model.publications[0].hostnames[0].as_str(),
+        "node.home.example.com"
     );
 }
 

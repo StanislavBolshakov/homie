@@ -1,5 +1,5 @@
 //! The exposure of one target: who owns it, where it is published and under which names.
-//! The target is a Service of the cluster, or an address that only DNS records lead to.
+//! The target is a Service of the cluster, or addresses that only DNS records lead to.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
@@ -147,9 +147,11 @@ pub enum Target {
     /// A Service of the cluster: the internal VIP answers the names, and a
     /// route on the internal entry point leads to the Service.
     Service(Service),
-    /// An address, in the cluster or out of it: the names have DNS records
-    /// only, and nothing is routed. IPv4 gives an A record, IPv6 an AAAA.
-    Address(IpAddr),
+    /// Addresses, in the cluster or out of it, in the order of the spec and
+    /// without doubles: the names have DNS records only, and nothing is
+    /// routed. An IPv4 address gives an A record, an IPv6 one an AAAA record,
+    /// and every name answers with all of them.
+    Addresses(Vec<IpAddr>),
 }
 
 impl Target {
@@ -157,16 +159,16 @@ impl Target {
     pub fn service(&self) -> Option<&Service> {
         match self {
             Self::Service(service) => Some(service),
-            Self::Address(_) => None,
+            Self::Addresses(_) => None,
         }
     }
 
-    /// The address the internal names must resolve to: the one of the spec,
-    /// or the internal VIP for a Service.
-    pub fn address(&self, internal_vip: Ipv4Addr) -> IpAddr {
+    /// The addresses the internal names must resolve to: those of the spec,
+    /// or the internal VIP alone for a Service.
+    pub fn addresses(&self, internal_vip: Ipv4Addr) -> Vec<IpAddr> {
         match self {
-            Self::Service(_) => IpAddr::V4(internal_vip),
-            Self::Address(address) => *address,
+            Self::Service(_) => vec![IpAddr::V4(internal_vip)],
+            Self::Addresses(addresses) => addresses.clone(),
         }
     }
 }

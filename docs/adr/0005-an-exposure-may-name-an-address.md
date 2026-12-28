@@ -8,6 +8,11 @@ updates the DNS providers and creates no Service and no `IngressRoute`. The
 checks of the Service and of the HTTPS readiness do not apply in this mode.
 `external.enabled: true` is forbidden for DNS-only for now."
 
+Decision 3 said that a name has one family at a time. Since
+[ADR 0007](0007-an-exposure-may-name-several-addresses.md), of 2026-12-28, a
+list of addresses may hold both families, and a name then has an `A` and an
+`AAAA` record.
+
 ## Date
 
 2026-12-26

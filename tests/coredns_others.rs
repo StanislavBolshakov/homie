@@ -52,7 +52,7 @@ async fn an_aaaa_of_the_administrator_next_to_ours_is_left_alone_and_nothing_is_
     let provider = pointed_at(table.address);
 
     let (decision, changed) = provider
-        .reconcile(&owner("uid-1"), &hostname("ours"), Some(VIP.into()))
+        .reconcile(&owner("uid-1"), &hostname("ours"), Some(&[VIP.into()]))
         .await
         .expect("the provider answers: nothing was sent to the server");
 
@@ -80,7 +80,7 @@ async fn a_change_of_family_is_sent_with_what_is_under_the_marker() {
     let provider = pointed_at(table.address);
 
     let result = provider
-        .reconcile(&owner("uid-1"), &hostname("ours"), Some(V6.into()))
+        .reconcile(&owner("uid-1"), &hostname("ours"), Some(&[V6.into()]))
         .await;
 
     // The server of the table signs nothing, so the provider refuses its
@@ -108,7 +108,7 @@ async fn a_cname_beside_our_marker_and_our_record_is_a_conflict_and_nothing_is_s
     let provider = pointed_at(table.address);
 
     let (decision, changed) = provider
-        .reconcile(&owner("uid-1"), &hostname("ours"), Some(VIP.into()))
+        .reconcile(&owner("uid-1"), &hostname("ours"), Some(&[VIP.into()]))
         .await
         .expect("the provider answers: nothing was sent to the server");
 

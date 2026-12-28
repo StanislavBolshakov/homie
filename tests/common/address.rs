@@ -16,6 +16,8 @@ pub const OTHER: &str = "nas.example.com";
 pub const V4: &str = "192.0.2.10";
 /// Another IPv4 address, for a replacement.
 pub const OTHER_V4: &str = "192.0.2.11";
+/// A third IPv4 address, for a list.
+pub const THIRD_V4: &str = "192.0.2.12";
 /// An IPv6 address, in the range of documentation.
 pub const V6: &str = "2001:db8::10";
 /// What the route part says of an Exposure that names an address.
@@ -33,30 +35,58 @@ pub fn publication(hostnames: &[&str]) -> Publication {
     }
 }
 
+/// The addresses of a spec, as the spec writes them.
+pub fn list(addresses: &[&str]) -> Vec<SpecAddress> {
+    addresses
+        .iter()
+        .map(|address| SpecAddress::new(*address))
+        .collect()
+}
+
 /// The Exposure `git/git`, published as told. It names `address`, or, when
 /// there is none, the Service `forgejo` on port 3000.
 pub fn with_target(address: Option<&str>, internal: &[&str], external: &[&str]) -> Exposure {
-    let mut exposure = Exposure::new(
-        "git",
-        ExposureSpec {
-            service_ref: address.is_none().then(|| ServiceRef {
-                name: "forgejo".to_owned(),
-                port: 3000,
-            }),
-            address: address.map(SpecAddress::new),
-            internal: publication(internal),
-            external: publication(external),
-        },
-    );
-    exposure.meta_mut().namespace = Some("git".to_owned());
-    exposure.meta_mut().uid = Some("uid-1".to_owned());
-    exposure.meta_mut().generation = Some(1);
-    exposure
+    the_exposure(ExposureSpec {
+        service_ref: address.is_none().then(|| ServiceRef {
+            name: "forgejo".to_owned(),
+            port: 3000,
+        }),
+        address: address.map(SpecAddress::new),
+        addresses: None,
+        internal: publication(internal),
+        external: publication(external),
+    })
+}
+
+/// The Exposure `git/git` that names `addresses`, published as told. No
+/// Service is named.
+pub fn with_addresses(addresses: &[&str], internal: &[&str], external: &[&str]) -> Exposure {
+    the_exposure(ExposureSpec {
+        service_ref: None,
+        address: None,
+        addresses: Some(list(addresses)),
+        internal: publication(internal),
+        external: publication(external),
+    })
 }
 
 /// An Exposure that names `address`, published inside under `hostnames`.
 pub fn addressed(address: &str, hostnames: &[&str]) -> Exposure {
     with_target(Some(address), hostnames, &[])
+}
+
+/// An Exposure that names `addresses`, published inside under `hostnames`.
+pub fn listed(addresses: &[&str], hostnames: &[&str]) -> Exposure {
+    with_addresses(addresses, hostnames, &[])
+}
+
+/// The Exposure `git/git` of the namespace `git`, with this spec.
+fn the_exposure(spec: ExposureSpec) -> Exposure {
+    let mut exposure = Exposure::new("git", spec);
+    exposure.meta_mut().namespace = Some("git".to_owned());
+    exposure.meta_mut().uid = Some("uid-1".to_owned());
+    exposure.meta_mut().generation = Some(1);
+    exposure
 }
 
 /// Puts the Exposure on the server of the test, as the API server would hold

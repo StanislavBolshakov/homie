@@ -42,11 +42,25 @@
               "spec": {
                 "properties": {
                   "address": {
-                    "description": "An address the names resolve to, in the cluster or out of it: DNS\nrecords only, no Service to look for, no route. IPv4 or IPv6. Exactly\none of `serviceRef` and `address`; `external` stays off with it.",
+                    "description": "An address the names resolve to, in the cluster or out of it: DNS\nrecords only, no Service to look for, no route. IPv4 or IPv6. Exactly\none of `serviceRef`, `address` and `addresses`; `external` stays off\nwith it.",
                     "format": "ip",
                     "maxLength": 45,
                     "nullable": true,
                     "type": "string"
+                  },
+                  "addresses": {
+                    "description": "Several addresses the names resolve to, each as `address`: an `A`\nrecord for every IPv4 address of the list and an `AAAA` record for\nevery IPv6 one, at each hostname of the publication. Unique, at most\n32. Exactly one of `serviceRef`, `address` and `addresses`; `external`\nstays off with it.",
+                    "items": {
+                      "description": "An address as it is written in the spec: an IPv4 or an IPv6 address, and\nnothing else: no prefix, no zone, no port.\n\nThe schema says `format: ip`, which the API server does not check: a\nrule of the CRD does, with `isIP`. [`to_model`](crate::api::to_model)\nparses the address all the same, and an Exposure whose address is not one\nis refused there, in its conditions.",
+                      "format": "ip",
+                      "maxLength": 45,
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "minItems": 1,
+                    "nullable": true,
+                    "type": "array",
+                    "x-kubernetes-list-type": "set"
                   },
                   "external": {
                     "default": {
@@ -105,7 +119,7 @@
                     "type": "object"
                   },
                   "serviceRef": {
-                    "description": "The Service to publish. Exactly one of `serviceRef` and `address`.",
+                    "description": "The Service to publish. Exactly one of `serviceRef`, `address` and\n`addresses`.",
                     "nullable": true,
                     "properties": {
                       "name": {
@@ -238,14 +252,19 @@
                 "rule": "(!has(self.spec.internal) || !self.spec.internal.enabled || (has(self.spec.internal.hostnames) && self.spec.internal.hostnames.size() >= 1)) && (!has(self.spec.external) || !self.spec.external.enabled || (has(self.spec.external.hostnames) && self.spec.external.hostnames.size() >= 1))"
               },
               {
-                "message": "exactly one of spec.serviceRef and spec.address is required",
+                "message": "exactly one of spec.serviceRef, spec.address and spec.addresses is required",
                 "reason": "FieldValueRequired",
-                "rule": "has(self.spec.serviceRef) != has(self.spec.address)"
+                "rule": "(has(self.spec.serviceRef) ? 1 : 0) + (has(self.spec.address) ? 1 : 0) + (has(self.spec.addresses) ? 1 : 0) == 1"
               },
               {
-                "message": "an Exposure with spec.address publishes inside only: the external publication is not allowed with it",
+                "message": "an Exposure with spec.address or spec.addresses publishes inside only: the external publication is not allowed with it",
                 "reason": "FieldValueForbidden",
-                "rule": "!has(self.spec.address) || !(has(self.spec.external) && self.spec.external.enabled)"
+                "rule": "(!has(self.spec.address) && !has(self.spec.addresses)) || !(has(self.spec.external) && self.spec.external.enabled)"
+              },
+              {
+                "message": "every address of the spec is an IPv4 or an IPv6 address, and nothing else: no prefix, no zone, no port",
+                "reason": "FieldValueInvalid",
+                "rule": "(!has(self.spec.address) || isIP(self.spec.address)) && (!has(self.spec.addresses) || self.spec.addresses.all(a, isIP(a)))"
               }
             ]
           }
