@@ -174,7 +174,11 @@ as much for a name twice.
   point serves is `NotConfigured`: nothing is made for it, and the other
   routes are published all the same. A TCP port is like a hostname: an
   older Exposure with a route on it keeps it, and a TCP route of someone
-  else on the same entry point takes it; the route says `PortConflict`.
+  else on the same entry point takes it; the route says `PortConflict`. A
+  hostname an older Exposure claims, or a foreign route, is left out of
+  every route, as out of the one route of a Service: every route in place
+  says `HostnameConflict`, and nothing is checked until the names are all
+  HOMIE's to publish.
   Every route has its own Service, its own check and its own line in
   `status.routes`. A route that leaves the spec loses its object alone:
   the others, and the records, stay.

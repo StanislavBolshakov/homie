@@ -7,6 +7,9 @@
 //! knows whether a backend will take it, so the connection alone proves
 //! nothing. Every route has its own schedule, and the route condition says
 //! what the first one that is not delivered says.
+//!
+//! Not while a hostname of the spec is claimed elsewhere: every route in
+//! place says the conflict then, and nothing is checked.
 
 use std::time::Duration;
 
@@ -23,8 +26,9 @@ use kube::api::{Api, ListParams};
 /// Step 6a for the routes: each one in place is asked, when the schedule
 /// allows it. An HTTPS route is asked over TLS, as any route; a TCP route by
 /// a connection, and by the endpoints of its Service, which must have one
-/// that is ready. Says what the route condition shows, the lines of the
-/// status, and when the next check is due.
+/// that is ready. A route in place while a hostname is claimed elsewhere
+/// says the conflict, and is not asked. Says what the route condition
+/// shows, the lines of the status, and when the next check is due.
 pub async fn checked(
     ctx: &Context,
     exposure: &Exposure,
@@ -37,6 +41,12 @@ pub async fn checked(
     let mut due = NEVER;
     for listed in &mut published.routes {
         if !listed.in_place {
+            continue;
+        }
+        // Nothing is checked until the names are all HOMIE's to publish.
+        if let Some(message) = &published.claimed {
+            listed.state =
+                PartState::failed(conditions::reason::HOSTNAME_CONFLICT, message.clone());
             continue;
         }
         let route = &listed.route;

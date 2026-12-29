@@ -5,16 +5,20 @@ mod common;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::fake_api::{FakeApi, Kind};
 use common::fixture;
 use common::pass::{
-    self, Caches, HOST, condition, config_with, context_on, exposure_with_routes,
+    self, Caches, HOST, condition, config_with, context_on, exposure, exposure_with_routes,
     exposure_with_routes_on, held, pass, requests, route_object, route_status, service,
     ssh_service, stored, tcp,
 };
-use common::{DnsAnswer, VIP, dns_server, response, server_config, tls_server};
+use common::{
+    DnsAnswer, OTHER_HOSTNAME, VIP, dns_server, dns_server_that, response, server_config,
+    tls_server,
+};
 use homie::api::Exposure;
 use homie::api::conditions::reason;
 use kube::Resource;
@@ -386,4 +390,105 @@ async fn the_object_of_a_route_that_became_a_conflict_goes() {
         (false, reason::PORT_CONFLICT)
     );
     assert!(route_status(&pass::status(&api), "web").ready);
+}
+
+#[tokio::test]
+async fn a_hostname_an_older_exposure_claims_is_said_by_every_route_and_nothing_is_checked() {
+    let api = FakeApi::start().await;
+    let asks = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asks);
+    let resolver = dns_server_that(move || {
+        seen.lock().unwrap().push(1);
+        DnsAnswer::Address(VIP)
+    })
+    .await;
+    let entry = tls_server(
+        server_config(&fixture().cert),
+        response("200 OK", &["Content-Type: text/plain"], "Forgejo\n"),
+    )
+    .await;
+    let mut caches = Caches::with_services(&[service(), ssh_service()]);
+    // The older Exposure publishes `other.example.com`: what claims a name
+    // is the publication, not the target.
+    let mut older = exposure(&[OTHER_HOSTNAME], &[]);
+    older.meta_mut().name = Some("other".to_owned());
+    older.meta_mut().uid = Some("uid-2".to_owned());
+    caches.exposure(&older);
+    let ctx = context_on(
+        config_with(
+            &tcp(QUIET_PORT, "ssh"),
+            Some(&readiness(
+                resolver,
+                entry.port(),
+                &[fixture().ca.clone()],
+                false,
+            )),
+        ),
+        &api,
+        &caches,
+        true,
+    )
+    .await;
+    // This Exposure is from January; one without a time is older.
+    let mut younger =
+        exposure_with_routes_on(&[HOST, OTHER_HOSTNAME], &[], QUIET_PORT, entry.port());
+    younger.meta_mut().creation_timestamp =
+        Some(serde_json::from_value(json!("2026-01-02T00:00:00Z")).expect("a time"));
+    stored(&api, &younger);
+    pass(&ctx, &younger).await;
+
+    // Both objects are made, for the hostname that is free.
+    let web = route_object(&api, Kind::Route, "web", "internal").expect("the HTTPS route");
+    assert_eq!(web["spec"]["routes"][0]["match"], "Host(`git.example.com`)");
+    assert!(route_object(&api, Kind::TcpRoute, "ssh", "internal").is_some());
+    // Every route in place says the conflict, and nothing is checked.
+    let status = pass::status(&api);
+    let said = "other.example.com are claimed elsewhere; the other hostnames are published";
+    for name in ["web", "ssh"] {
+        let line = route_status(&status, name);
+        assert_eq!(
+            (line.ready, line.reason.as_str()),
+            (false, reason::HOSTNAME_CONFLICT),
+            "{name}"
+        );
+        assert!(line.message.ends_with(said), "{}", line.message);
+    }
+    let route_condition = condition(&status, "InternalRouteReady");
+    assert_eq!(
+        (
+            route_condition.status.as_str(),
+            route_condition.reason.as_str()
+        ),
+        ("False", reason::HOSTNAME_CONFLICT)
+    );
+    assert!(
+        asks.lock().unwrap().is_empty(),
+        "nothing is asked while a name is claimed"
+    );
+    let warnings = api
+        .sent()
+        .iter()
+        .filter(|sent| sent.method == "POST" && sent.body["type"] == "Warning")
+        .map(|sent| sent.body["reason"].as_str().unwrap_or("").to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(warnings, [reason::HOSTNAME_CONFLICT]);
+
+    // The older one goes: both names are this Exposure's, no route says the
+    // conflict, and the names are asked for.
+    caches.exposure_gone(&older);
+    pass(&ctx, &held(&api)).await;
+    let status = pass::status(&api);
+    for name in ["web", "ssh"] {
+        assert_ne!(
+            route_status(&status, name).reason,
+            reason::HOSTNAME_CONFLICT,
+            "{name}"
+        );
+    }
+    let web = route_object(&api, Kind::Route, "web", "internal").expect("the HTTPS route");
+    assert_eq!(
+        web["spec"]["routes"][0]["match"],
+        "Host(`git.example.com`) || Host(`other.example.com`)"
+    );
+    assert!(!asks.lock().unwrap().is_empty(), "the names are asked for");
 }

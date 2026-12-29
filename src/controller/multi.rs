@@ -52,6 +52,9 @@ pub struct Published {
     /// The hostnames the routes publish: those of the spec that nobody older
     /// claims.
     pub hostnames: Vec<Hostname>,
+    /// The hostnames of the spec that someone older claims, when some are
+    /// and not all: the message of the conflict, for every route in place.
+    pub claimed: Option<String>,
     /// A failure that the next pass may mend.
     pub retry: bool,
     /// A pass had to write a route object, or to remove one. A write is what
@@ -94,7 +97,8 @@ pub fn resource(ctx: &Context, protocol: Protocol) -> &ApiResource {
 
 /// Makes the internal publication what the spec says, route by route. The
 /// hostnames nobody older claims are the ones every route publishes; when
-/// every hostname is claimed, no route is made and the objects go.
+/// every hostname is claimed, no route is made and the objects go; when
+/// some are, the conflict is said beside the routes ([`super::multi_check`]).
 pub async fn publish(
     ctx: &Context,
     exposure: &Exposure,
@@ -113,6 +117,7 @@ pub async fn publish(
         let message = format!("every hostname is claimed elsewhere: {taken}; nothing is published");
         let mut published = Published {
             hostnames: Vec::new(),
+            claimed: None,
             retry: false,
             changed: false,
             routes: Vec::with_capacity(routes.len()),
@@ -156,6 +161,8 @@ pub async fn publish(
     let seniority = neighbours::seniority(exposure);
     let mut published = Published {
         hostnames: free.hostnames.clone(),
+        claimed: (!skipped.is_empty())
+            .then(|| format!("{taken} are claimed elsewhere; the other hostnames are published")),
         retry: false,
         changed: false,
         routes: Vec::with_capacity(routes.len()),
