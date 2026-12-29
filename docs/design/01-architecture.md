@@ -478,7 +478,11 @@ Next to every file that has a pure function is its `<name>_tests.rs`.
   it prints of the CRD is the committed CRD.
 - Releases are Git tags `vX.Y.Z`, equal to the version of `Cargo.toml`. The
   CI builds the image of a tag, and prints its digest: a site pins the image
-  by it.
+  by it. The message of the tag is the subjects of its `feat`, `fix` and
+  `perf` commits since the tag before, and the Release on GitHub is made by
+  the CI of the same commits: a section per type, one line per commit, with
+  its scope and its hash, then the image with its digest and the link of
+  the whole change. `git log` writes both: there is no script.
 - Not through `cross`. cross 0.2.5 runs `rustup toolchain add` when it does
   not find the toolchain of the host in its own list, and for rustup that is
   an update: the `stable` of the host moves to the latest release, without

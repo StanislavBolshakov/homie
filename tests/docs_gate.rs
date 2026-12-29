@@ -1,8 +1,8 @@
 //! The gate and what runs it: `tests/scripts/lines.sh` reads every file of
 //! Rust code that git tracks, `tests/scripts/check.sh` is the four steps of
 //! the gate: the format, the lints, the tests and the line count. The CI
-//! runs the script and builds the image of the two architectures. The
-//! scripts are executable as git holds them.
+//! runs the script, builds the image of the two architectures, and makes the
+//! Release of a tag. The scripts are executable as git holds them.
 
 use std::path::Path;
 use std::process::Command;
@@ -48,8 +48,8 @@ fn the_gate_reads_every_tracked_rust_file() {
 }
 
 /// The CI runs the script of the gate, on the toolchain and the runners the
-/// workflow pins, and the image job builds what the Dockerfile copies, for a
-/// tag alone.
+/// workflow pins, the image job builds what the Dockerfile copies, for a tag
+/// alone, and the release job makes the Release of the commits of the tag.
 #[test]
 fn the_ci_runs_what_the_gate_runs() {
     let workflow = read(".github/workflows/ci.yml");
@@ -78,11 +78,11 @@ fn the_ci_runs_what_the_gate_runs() {
     let top = &workflow[..workflow.find("jobs:").expect("the jobs")];
     assert!(
         top.contains("permissions:\n  contents: read"),
-        "the workflow reads the repository, and nothing more, but for the image"
+        "the workflow reads the repository, and nothing more: the image and the Release have rights of their own"
     );
     assert!(
-        !top.contains("packages:"),
-        "the top holds no right to publish"
+        !top.contains("packages:") && !top.contains("contents: write"),
+        "the top holds no right to publish and no right to write"
     );
 
     // The audit of the dependencies against the advisories of RustSec.
@@ -113,6 +113,39 @@ fn the_ci_runs_what_the_gate_runs() {
     assert!(workflow.contains("--provenance=false"));
     assert!(!workflow.contains("latest"), "no tag `latest`");
     assert!(!workflow.contains("edge"), "no image of the branch");
+
+    // The Release is made by the CI of the tag alone, after the image, out
+    // of the `feat`, the `fix` and the `perf` commits since the tag before:
+    // by `git log`, and no script. The job may write the repository, and
+    // publishes no package.
+    let release = &workflow[workflow
+        .find("\n  release:\n")
+        .expect("the job of the release")..];
+    assert!(release.contains("needs: image"));
+    assert!(release.contains("if: startsWith(github.ref, 'refs/tags/')"));
+    assert!(
+        release.contains("permissions:\n      contents: write"),
+        "the job sets the one right it needs"
+    );
+    assert!(
+        !release.contains("packages:"),
+        "the Release publishes no package"
+    );
+    // A section per type, and only for the types there are commits of: the
+    // step runs with `-e`, and a section that is empty must not end it.
+    for section in [
+        "section feat Features",
+        "section fix 'Bug Fixes'",
+        "section perf Performance",
+        "if [ -n \"$lines\" ]; then",
+    ] {
+        assert!(release.contains(section), "{section}");
+    }
+    assert!(release.contains("git log --reverse"));
+    assert!(
+        release.contains("gh release create \"$GITHUB_REF_NAME\" --verify-tag"),
+        "the Release is made on the tag, which is there already"
+    );
     for base in [
         "gcr.io/distroless/static-debian12:nonroot@sha256:",
         "gcr.io/distroless/base-debian12:nonroot@sha256:",
