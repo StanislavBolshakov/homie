@@ -105,7 +105,11 @@ impl MikroTik {
         let username = read_credential("username", &config.username_file)?;
         let password = read_credential("password", &config.password_file)?;
         let origin = config.url.trim_end_matches('/');
-        if !origin.starts_with("https://") {
+        // The scheme as the configuration reads it: in any case.
+        if !origin
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        {
             return Err(StartError::Url {
                 url: config.url.clone(),
                 why: "homie speaks to the router over HTTPS only".to_owned(),

@@ -103,6 +103,20 @@ async fn an_empty_file_and_plain_http_stop_the_provider() {
 }
 
 #[tokio::test]
+async fn the_scheme_is_read_in_any_case_as_the_configuration_reads_it() {
+    let scratch = Scratch::new("scheme");
+    scratch.write("username", USER);
+    scratch.write("password", PASSWORD);
+    for url in ["HTTPS://192.0.2.1", "hTTps://192.0.2.1"] {
+        let section = config(&scratch.0, url);
+        section
+            .validate()
+            .unwrap_or_else(|error| panic!("the configuration accepts {url}: {error}"));
+        MikroTik::new(&section, 300).unwrap_or_else(|error| panic!("{url}: {error}"));
+    }
+}
+
+#[tokio::test]
 async fn a_ca_file_that_is_missing_stops_the_provider() {
     let scratch = Scratch::new("ca");
     scratch.write("username", USER);
