@@ -441,6 +441,17 @@ async fn publish_all(
             }
         }
     }
+    // What no spec names any more goes: the objects of before, for an
+    // Exposure whose spec changed shape. The caches say what there is. It
+    // comes before the checks: a leftover is a state of the routes.
+    let swept = multi::sweep(ctx, &model.owner, &multi::kept(model)).await;
+    if swept.changed {
+        progress.wrote.insert(Provider::Traefik);
+    }
+    progress.retry |= swept.failure.as_ref().is_some_and(|(_, retry)| *retry);
+    if let Some(published) = &mut listed {
+        published.leftover = swept.failure.as_ref().map(|(state, _)| state.clone());
+    }
     // The check of the internal route comes after its records: the name
     // resolves when the check asks for it, and a new Exposure is `Ready` on
     // its first pass.
@@ -463,19 +474,10 @@ async fn publish_all(
         progress.sooner(checked.due);
         parts.internal_route = checked.state;
     }
-    // What no spec names any more goes: the objects of before, for an
-    // Exposure whose spec changed shape. The caches say what there is.
-    let swept = multi::sweep(ctx, &model.owner, &multi::kept(model)).await;
-    if swept.changed {
-        progress.wrote.insert(Provider::Traefik);
-    }
-    if let Some((state, retry)) = swept.failure {
-        progress.retry |= retry;
-        match (&mut listed, internal) {
-            (Some(published), _) => published.leftover = Some(state),
-            (None, true) => parts.internal_route = state,
-            (None, false) => parts.external_route = state,
-        }
+    // A leftover of the shorthand that did not go is the state of its
+    // route, over what the check said.
+    if listed.is_none() {
+        swept.leftover_into(internal, parts);
     }
     progress
         .published

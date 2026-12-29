@@ -1,7 +1,8 @@
 //! An Exposure with several routes and its records: the names resolve once
-//! however many routes there are, they stay while one route does, and the
-//! deletion takes every object before the records and the finalizer. And
-//! what a second controller finds.
+//! however many routes there are, they stay while one route does, a route
+//! that leaves the spec and whose object cannot go is said by the condition,
+//! and the deletion takes every object before the records and the finalizer.
+//! And what a second controller finds.
 
 mod common;
 
@@ -56,6 +57,44 @@ async fn the_names_resolve_once_however_many_routes_and_stay_while_one_does() {
     assert_eq!(rig.router.records(HOST).len(), 1);
     assert!(route_object(&rig.api, Kind::TcpRoute, "ssh", "internal").is_none());
     assert_eq!(rig.status().routes.len(), 1);
+    assert_eq!(condition(&rig.status(), "Ready").status, "True");
+}
+
+#[tokio::test]
+async fn a_route_taken_out_of_the_spec_whose_object_cannot_go_says_so() {
+    let mut rig = Rig::start_routes(true, true, None).await;
+    pass::pass(&rig.ctx, &exposure_with_routes(&[HOST], &[])).await;
+    watched(&mut rig);
+    let next = rig.changed(|next| next.spec.routes = Some(vec![web()]));
+    rig.api.refuse_routes(Some(500));
+    rig.api.clear_sent();
+
+    let again = pass::pass(&rig.ctx, &next).await;
+
+    // The object that no spec names any more stays, and still takes the
+    // connections of its port: the condition of the route says it.
+    assert!(again.retry, "the next pass may mend it");
+    assert!(route_object(&rig.api, Kind::TcpRoute, "ssh", "internal").is_some());
+    let status = rig.status();
+    assert_eq!(status.routes.len(), 1, "{:?}", status.routes);
+    let internal = condition(&status, "InternalRouteReady");
+    assert_eq!(
+        (internal.status.as_str(), internal.reason.as_str()),
+        ("False", reason::FAILED)
+    );
+    assert!(
+        internal
+            .message
+            .starts_with("the route git-ssh-internal could not be removed"),
+        "{}",
+        internal.message
+    );
+    assert_eq!(condition(&status, "Ready").status, "False");
+
+    // The server accepts again: the object goes, and the Exposure is ready.
+    rig.api.refuse_routes(None);
+    pass::pass(&rig.ctx, &next).await;
+    assert!(route_object(&rig.api, Kind::TcpRoute, "ssh", "internal").is_none());
     assert_eq!(condition(&rig.status(), "Ready").status, "True");
 }
 

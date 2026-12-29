@@ -21,7 +21,10 @@ use std::sync::Arc;
 use kube::core::ApiResource;
 use serde_json::Value;
 
-use crate::api::{Exposure, PartState, conditions::reason};
+use crate::api::{
+    Exposure, PartState,
+    conditions::{Parts, reason},
+};
 use crate::controller::context::{self, Context};
 use crate::controller::routes;
 use crate::controller::{dns, service};
@@ -322,6 +325,23 @@ pub struct Swept {
     pub failure: Option<(PartState, bool)>,
 }
 
+impl Swept {
+    /// A leftover that did not go is the state of the route of the
+    /// shorthand, in the part of the publication the pass looked after. An
+    /// Exposure of several routes reads it in [`Published::leftover`].
+    pub fn leftover_into(&self, internal: bool, parts: &mut Parts) {
+        let Some((state, _)) = &self.failure else {
+            return;
+        };
+        let part = if internal {
+            &mut parts.internal_route
+        } else {
+            &mut parts.external_route
+        };
+        *part = state.clone();
+    }
+}
+
 /// Removes every object of the Exposure, of either kind, that `keep` does not
 /// name, from what the caches hold. A failure stops the sweep: the next pass
 /// goes on.
@@ -347,10 +367,13 @@ pub async fn sweep(ctx: &Context, owner: &Owner, keep: &[String]) -> Swept {
                     tracing::warn!(route = name, "{}", error.message());
                 }
                 Err(error) => {
-                    let retry = error.is_retryable();
+                    let state = PartState::failed(
+                        error.reason(),
+                        format!("the route {name} could not be removed: {}", error.message()),
+                    );
                     return Swept {
                         changed,
-                        failure: Some((PartState::failed(error.reason(), error.message()), retry)),
+                        failure: Some((state, error.is_retryable())),
                     };
                 }
             }
