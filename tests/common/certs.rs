@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
@@ -117,90 +118,82 @@ fn create_ca(dir: &Path, name: &str) {
             "keyUsage=critical,keyCertSign,cRLSign",
         ],
     );
+    // The database of the certificates it signs, and its file of attributes:
+    // `unique_subject = no`, for the certificate in force and the expired
+    // one share a subject.
+    std::fs::write(dir.join(format!("{name}-index.txt")), "").unwrap();
+    std::fs::write(
+        dir.join(format!("{name}-index.attr")),
+        "unique_subject = no\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join(format!("{name}-serial")), "1000\n").unwrap();
+    std::fs::create_dir_all(dir.join(format!("{name}-signed"))).unwrap();
 }
 
 /// A certificate for `name`, signed by the CA `ca`, valid for `san`: the
 /// `subjectAltName` of the certificate, for instance `DNS:host` or `IP:127.0.0.1`.
+/// It begins an hour before and lasts ten years: a clock that steps
+/// backwards between this and the first handshake makes nothing `NotValidYet`.
 pub fn issue(dir: &Path, ca: &str, name: &str, san: &str) -> (PathBuf, PathBuf) {
-    let (csr, ext) = (format!("{ca}-{name}.csr"), format!("{ca}-{name}.ext"));
-    std::fs::write(dir.join(&ext), format!(
-        "subjectAltName={san}\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n"
-    )).unwrap();
-    openssl(
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64);
+    let date = |seconds: i64| {
+        k8s_openapi::jiff::Timestamp::from_second(seconds)
+            .expect("a time of the system clock is a timestamp")
+            .strftime("%Y%m%d%H%M%SZ")
+            .to_string()
+    };
+    signed(
         dir,
-        &[
-            "req",
-            "-new",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-nodes",
-            "-keyout",
-            &format!("{ca}-{name}.key"),
-            "-out",
-            &csr,
-            "-subj",
-            &format!("/CN={name}"),
-        ],
-    );
-    openssl(
-        dir,
-        &[
-            "x509",
-            "-req",
-            "-in",
-            &csr,
-            "-CA",
-            &format!("{ca}.pem"),
-            "-CAkey",
-            &format!("{ca}.key"),
-            "-CAcreateserial",
-            "-out",
-            &format!("{ca}-{name}.pem"),
-            "-days",
-            "3650",
-            "-extfile",
-            &ext,
-        ],
-    );
-    (
-        dir.join(format!("{ca}-{name}.pem")),
-        dir.join(format!("{ca}-{name}.key")),
+        ca,
+        name,
+        san,
+        &date(now - 3600),
+        &date(now + 3650 * 86_400),
     )
 }
 
-/// A certificate for `name`, signed by the CA `ca`, whose validity is long
-/// over: 2020, in both directions. A certificate issued and expired within
-/// one second is valid within that second.
-fn issue_expired(dir: &Path, ca: &str, name: &str) -> (PathBuf, PathBuf) {
-    let csr = format!("{ca}-expired-{name}.csr");
+/// A certificate for `name`, signed by the CA `ca`, valid for `san` from
+/// `not_before` to `not_after`, dates of `openssl`. `openssl ca` signs it:
+/// `x509` begins every certificate at the moment it runs.
+fn signed(
+    dir: &Path,
+    ca: &str,
+    name: &str,
+    san: &str,
+    not_before: &str,
+    not_after: &str,
+) -> (PathBuf, PathBuf) {
+    let (csr, conf) = (format!("{ca}-{name}.csr"), format!("{ca}-{name}.conf"));
+    let (pem, key) = (format!("{ca}-{name}.pem"), format!("{ca}-{name}.key"));
     std::fs::write(
-        dir.join("expired-ca.conf"),
-        "[ ca ]
-default_ca = test_ca
-[ test_ca ]
+        dir.join(&conf),
+        format!(
+            "[ ca ]
+default_ca = homie
+[ homie ]
 dir = .
-database = expired-index.txt
-serial = expired-serial
-new_certs_dir = expired-certs
-certificate = ca.pem
-private_key = ca.key
+database = {ca}-index.txt
+serial = {ca}-serial
+new_certs_dir = {ca}-signed
+certificate = {ca}.pem
+private_key = {ca}.key
 default_md = sha256
 policy = policy_any
 x509_extensions = v3
 [ policy_any ]
 commonName = supplied
 [ v3 ]
-subjectAltName = DNS:{name}
-basicConstraints = CA:FALSE
+subjectAltName={san}
+basicConstraints=CA:FALSE
+keyUsage=digitalSignature
+extendedKeyUsage=serverAuth
 "
-        .replace("{name}", name),
+        ),
     )
     .unwrap();
-    std::fs::write(dir.join("expired-index.txt"), "").unwrap();
-    std::fs::write(dir.join("expired-serial"), "1000\n").unwrap();
-    let _ = std::fs::create_dir_all(dir.join("expired-certs"));
     openssl(
         dir,
         &[
@@ -212,7 +205,7 @@ basicConstraints = CA:FALSE
             "ec_paramgen_curve:prime256v1",
             "-nodes",
             "-keyout",
-            &format!("{ca}-expired-{name}.key"),
+            &key,
             "-out",
             &csr,
             "-subj",
@@ -224,22 +217,33 @@ basicConstraints = CA:FALSE
         &[
             "ca",
             "-config",
-            "expired-ca.conf",
+            &conf,
             "-batch",
             "-notext",
             "-in",
             &csr,
             "-out",
-            &format!("{ca}-expired-{name}.pem"),
+            &pem,
             "-startdate",
-            "20200101000000Z",
+            not_before,
             "-enddate",
-            "20200102000000Z",
+            not_after,
         ],
     );
-    (
-        dir.join(format!("{ca}-expired-{name}.pem")),
-        dir.join(format!("{ca}-expired-{name}.key")),
+    (dir.join(pem), dir.join(key))
+}
+
+/// A certificate for `name`, signed by the CA `ca`, whose validity is long
+/// over: 2020, in both directions. A certificate issued and expired within
+/// one second is valid within that second.
+fn issue_expired(dir: &Path, ca: &str, name: &str) -> (PathBuf, PathBuf) {
+    signed(
+        dir,
+        ca,
+        &format!("expired-{name}"),
+        &format!("DNS:{name}"),
+        "20200101000000Z",
+        "20200102000000Z",
     )
 }
 

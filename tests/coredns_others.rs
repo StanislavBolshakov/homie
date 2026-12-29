@@ -23,9 +23,14 @@ use homie::providers::coredns::CoreDns;
 /// An address the administrator gave by hand.
 const V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 99);
 
-/// A provider that speaks to the server of the table.
+/// A provider that speaks to the server of the table. Every test gets a
+/// key file of its own: the tests of a binary run at the same time, and a
+/// file written again while another test reads it is empty for a moment.
 fn pointed_at(address: SocketAddr) -> CoreDns {
-    let key = common::fixture().dir().join("tsig-of-the-table.key");
+    let key = common::fixture().dir().join(format!(
+        "tsig-of-the-table-{:?}.key",
+        std::thread::current().id()
+    ));
     std::fs::write(&key, "a2V5LW9mLWEtc2VydmVyLXRoYXQtaXMtbm90LXRoZXJlCg==").unwrap();
     let config: CoreDnsConfig = serde_saphyr::from_str(&format!(
         "server: '{}'\nzones: [{ZONE}]\ntsig: {{ keyName: {KEY}, secretFile: '{}' }}\ntimeoutSeconds: 2\n",

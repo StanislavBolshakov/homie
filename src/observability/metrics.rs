@@ -288,10 +288,11 @@ pub async fn timed<T>(
     value
 }
 
-/// What HOMIE manages, from what the controller knows: a route per
-/// publication that is on, one per route of `spec.routes` for the internal
-/// publication, and a record per published internal name, in every DNS
-/// provider that is configured.
+/// What HOMIE manages, from what the controller knows, for
+/// `homie_managed_resources`: a route per publication that is on and one
+/// per route of `spec.routes`, none for an Exposure that names addresses,
+/// and a record per published internal name, in every DNS provider that is
+/// configured.
 pub fn counted(store: &Store<Exposure>, providers: &[Provider]) -> Vec<(Kind, Provider, u64)> {
     let mut routes = 0;
     let mut records = 0;

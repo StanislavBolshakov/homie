@@ -168,8 +168,10 @@ spec:
   changed foreign route concerns. HOMIE does not talk to the Traefik API.
 - What HOMIE writes is compared, and nothing else: `spec.entryPoints`,
   `spec.routes`, `spec.tls`, the two labels, the owner annotation and the
-  owner reference. Absent and `null` are the same thing, at every depth. What
-  another manager adds to a route of HOMIE stays, and it makes no work.
+  owner reference. Absent and `null` are the same thing, at every depth.
+  What another manager sets where HOMIE writes is replaced on the next
+  pass: the apply is forced. What it adds where HOMIE writes nothing, a
+  label, an annotation, an option of Traefik, stays, and it makes no work.
 - A route of that name that exists without the label
   `app.kubernetes.io/managed-by: homie` is foreign: `ObjectNameConflict`,
   and it is not touched.
@@ -282,6 +284,8 @@ home.example.com:1053 {
   all of them
   ([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md),
   [ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md)).
+- The TTL of a record is not compared with `dns.ttlSeconds`: a record that
+  is in place keeps the TTL it was written with.
 - The zone is the longest configured zone that contains the hostname. No
   configured zone contains it: the provider answers `NotManaged` and sends
   nothing. The name is not this provider's to deliver: its part says
@@ -389,8 +393,8 @@ VIP for a Service or for several routes; each of `spec.address` or
   record went away since it was read. The name is read again, three times at
   most, then it is a conflict.
 - What the manual adds to the status codes: `401` is
-  `AuthenticationFailed`; `403`, and a `500` whose `detail` says
-  `not allowed (9)` or `not enough permissions (9)`, is `PermissionDenied`,
+  `AuthenticationFailed`; `403`, and a `5xx` whose `detail` says
+  `not allowed` or `not enough permissions`, is `PermissionDenied`,
   the group of the user lacks a policy; a `400` whose `detail` is
   `Session closed` passed, the request waited behind another of the same
   user. The reason of the router is in `detail` of the JSON body.

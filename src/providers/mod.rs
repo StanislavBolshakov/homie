@@ -96,7 +96,7 @@ pub fn start(config: &crate::config::Config) -> Result<Vec<Dns>, StartError> {
 /// Why a provider could not do its work.
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
-    /// The call failed in a way the next pass may not: a timeout, a refused
+    /// The call failed in a way the next pass may mend: a timeout, a refused
     /// connection, a 5xx.
     #[error("{0}")]
     Retryable(String),

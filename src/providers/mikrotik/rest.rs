@@ -80,10 +80,11 @@ impl Judged {
 }
 
 /// Reads the status, and the body where the status alone does not say
-/// enough. Two answers of the router are not what they look like: a `500`
-/// with `not allowed (9)` or `not enough permissions (9)` is a missing
-/// policy, and a `400` with `Session closed` is a request that waited
-/// behind another of the same user.
+/// enough. Two answers of the router are not what they look like: a `5xx`
+/// whose `detail` says `not allowed` or `not enough permissions`, in
+/// `std failure: not allowed (9)` for instance, is a missing policy, and a
+/// `400` with `Session closed` is a request that waited behind another of
+/// the same user.
 pub fn judge(reply: &Reply) -> Judged {
     let status = reply.status.as_u16();
     let detail = detail(&reply.body);

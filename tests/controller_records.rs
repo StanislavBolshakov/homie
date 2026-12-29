@@ -85,11 +85,14 @@ async fn a_publication_turned_off_says_disabled_for_a_provider_that_is_off_too()
 }
 
 /// CoreDNS on, for a zone the Exposure does not publish in, and nowhere to
-/// be asked: the first request to it would fail the pass.
+/// be asked: the first request to it would fail the pass. Every call gets a
+/// key file of its own: the tests of a binary run at the same time, and a
+/// file written again while another test reads it is empty for a moment.
 async fn coredns_of_another_zone() -> Dns {
-    let key = fixture()
-        .dir()
-        .join("tsig-of-a-server-that-is-not-there.key");
+    let key = fixture().dir().join(format!(
+        "tsig-of-a-server-that-is-not-there-{:?}.key",
+        std::thread::current().id()
+    ));
     std::fs::write(&key, "a2V5LW9mLWEtc2VydmVyLXRoYXQtaXMtbm90LXRoZXJlCg==").unwrap();
     let config: CoreDnsConfig = serde_saphyr::from_str(&format!(
         "server: '127.0.0.1:{}'\nzones: [home.example.com]\ntsig: {{ keyName: homie-key.example.com, secretFile: '{}' }}\ntimeoutSeconds: 2\n",

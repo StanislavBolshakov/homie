@@ -8,6 +8,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -21,6 +22,11 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// The port of the endpoints, in the pod.
 pub const PORT: u16 = 8080;
+
+/// How long the endpoints wait before they accept again once the listener
+/// failed: the error may stay, a lack of descriptors for one, and the loop
+/// would spin on it.
+const AFTER_FAILURE: Duration = Duration::from_secs(1);
 
 /// What `/readyz` says.
 #[derive(Clone, Default)]
@@ -70,6 +76,7 @@ pub async fn serve(
             Ok(accepted) => accepted,
             Err(error) => {
                 tracing::warn!(%error, "a connection to the endpoints was not accepted");
+                tokio::time::sleep(AFTER_FAILURE).await;
                 continue;
             }
         };
