@@ -1,7 +1,8 @@
 # The gate (tests/scripts/check.sh: the format, the lints, the tests and the
 # line count), the audit of the dependencies against the published advisories,
 # and on a tag `vX.Y.Z` the image of the two architectures, published to
-# the registry of the repository, its digest an output of the job.
+# the registry of the repository under its version alone, its digest an
+# output of the job.
 name: ci
 
 on:
@@ -75,7 +76,8 @@ jobs:
 
   image:
     needs: [check, audit, build]
-    if: github.event_name == 'push'
+    # The image is a release: a tag alone publishes it.
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -94,7 +96,6 @@ jobs:
       - run: for arch in amd64 arm64; do mv "dist/linux/homie-$arch" "dist/linux/$arch"; done
 
       - name: The tag is the version
-        if: startsWith(github.ref, 'refs/tags/')
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
@@ -121,27 +122,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          if [ -n "${{ env.version }}" ]; then
-            # A release: its version, and `latest`.
-            suffix=${{ env.version }}
-            tags=(--tag "$image:$suffix" --tag "$image:latest")
-          else
-            suffix=edge
-            tags=(--tag "$image:$suffix")
-          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${{ env.version }}"
           docker buildx create --name ci --use
-          docker buildx build --platform linux/amd64,linux/arm64 "${tags[@]}" --push \
+          # No attestation: the index holds the two architectures alone.
+          docker buildx build --platform linux/amd64,linux/arm64 --tag "$image" --push \
+            --provenance=false \
             --file deploy/image/Dockerfile --metadata-file metadata.json .
           digest=$(jq -r '."containerimage.digest"' metadata.json)
           {
-            echo "image=$image:$suffix"
+            echo "image=$image"
             echo "digest=$digest"
           } >>"$GITHUB_OUTPUT"
           # The digest, in the summary of the run.
           {
-            echo "## $image:$suffix"
+            echo "## $image"
             echo '```'
-            docker buildx imagetools inspect "$image:$suffix"
+            docker buildx imagetools inspect "$image"
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"

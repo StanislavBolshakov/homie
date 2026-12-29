@@ -48,7 +48,8 @@ fn the_gate_reads_every_tracked_rust_file() {
 }
 
 /// The CI runs the script of the gate, on the toolchain and the runners the
-/// workflow pins, and the image job builds what the Dockerfile copies.
+/// workflow pins, and the image job builds what the Dockerfile copies, for a
+/// tag alone.
 #[test]
 fn the_ci_runs_what_the_gate_runs() {
     let workflow = read(".github/workflows/ci.yml");
@@ -106,6 +107,12 @@ fn the_ci_runs_what_the_gate_runs() {
         .expect("the image is run");
     let pushes = workflow.find("--push").expect("the image is pushed");
     assert!(runs < pushes, "the image is run before it is pushed");
+    // The image is a release: a tag alone publishes it, under its version
+    // alone, and the index holds the two architectures and no attestation.
+    assert!(workflow.contains("if: startsWith(github.ref, 'refs/tags/')"));
+    assert!(workflow.contains("--provenance=false"));
+    assert!(!workflow.contains("latest"), "no tag `latest`");
+    assert!(!workflow.contains("edge"), "no image of the branch");
     for base in [
         "gcr.io/distroless/static-debian12:nonroot@sha256:",
         "gcr.io/distroless/base-debian12:nonroot@sha256:",
