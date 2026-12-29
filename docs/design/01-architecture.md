@@ -422,6 +422,7 @@ tests/
   controller_routes_cleanup.rs the records of several routes written once, the deletion, and what a second controller finds
   route_apply.rs        the apply of a route: server-side, forced, never over a foreign object
   route_removals.rs     the removal of a route: only ours, this Exposure's, and gone is gone
+  renderer_crd.rs       every object the renderer makes, against the fields the CRD of Traefik declares
   coredns_update.rs     the CoreDNS client against a CoreDNS container
   coredns_address.rs    the same for an address: `AAAA`, a change of family, a key without `AAAA`, several addresses
   coredns_others.rs     a record it did not write, under the marker of homie: nothing is sent
@@ -439,6 +440,7 @@ tests/
   docs_status.rs        the reasons, the events and the metrics of the documents, against the code
   docs_gate.rs          the gate: `tests/scripts/lines.sh`, `tests/scripts/check.sh` and the CI
   docs_layout.rs        the code layout of this document, against the files that are there
+  fixtures/             the fields the CRD of Traefik declares under `spec`
   common/               the servers and the stand-in the tests share
   scripts/             the gate: check.sh and lines.sh
 ```

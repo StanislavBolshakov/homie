@@ -205,15 +205,20 @@ metadata:
 spec:
   entryPoints: [ssh]
   routes:
-    - kind: Rule
-      match: HostSNI(`*`)
+    - match: HostSNI(`*`)
       services:
-        - { kind: Service, name: forgejo-ssh, port: 22 }
+        - { name: forgejo-ssh, port: 22 }
 ```
 
 - No `tls`: the entry point passes the connection through and terminates
   nothing. The rule takes every connection of the entry point: a plain
   connection offers no name to tell routes apart by.
+- No `kind` in the route or in its Service: the CRD of `IngressRouteTCP`
+  declares none. The API server refuses an apply that names a field the CRD
+  does not declare, so the objects of the renderer name fields of Traefik
+  and nothing else. The fields under `spec` of both kinds, as Traefik 3.8.3
+  declares them, are in `tests/fixtures/traefik-v3.8.3-fields.txt`, and
+  `tests/renderer_crd.rs` holds every object to them.
 - The entry point of a route is chosen from its protocol, its port and the
   scope: the HTTPS entry point of the scope for an HTTPS route on the port
   of the HTTPS entry points (`readiness.port`, 443 without a check), and

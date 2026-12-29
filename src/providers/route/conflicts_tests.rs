@@ -158,7 +158,7 @@ fn owner() -> Owner {
 /// An `IngressRouteTCP` in `namespace`. With an identity, it is one of
 /// HOMIE's, made for that Exposure.
 fn tcp_route(entry_points: Option<Vec<&str>>, identity: Option<&str>, namespace: &str) -> Value {
-    let mut spec = json!({ "routes": [{ "kind": "Rule", "match": "HostSNI(`*`)" }] });
+    let mut spec = json!({ "routes": [{ "match": "HostSNI(`*`)" }] });
     if let Some(entry_points) = entry_points {
         spec["entryPoints"] = json!(entry_points);
     }

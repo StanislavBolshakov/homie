@@ -129,9 +129,8 @@ async fn a_new_exposure_with_routes_gets_one_object_per_route_and_a_line_per_rou
         json!({
             "entryPoints": ["ssh"],
             "routes": [{
-                "kind": "Rule",
                 "match": "HostSNI(`*`)",
-                "services": [{ "kind": "Service", "name": "forgejo-ssh", "port": 22 }],
+                "services": [{ "name": "forgejo-ssh", "port": 22 }],
             }],
         })
     );

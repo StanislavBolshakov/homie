@@ -100,11 +100,20 @@ fn a_tcp_route_is_an_ingressroutetcp_that_takes_every_connection() {
         json!({
             "entryPoints": ["ssh"],
             "routes": [{
-                "kind": "Rule",
                 "match": "HostSNI(`*`)",
-                "services": [{ "kind": "Service", "name": "forgejo-ssh", "port": 22 }],
+                "services": [{ "name": "forgejo-ssh", "port": 22 }],
             }],
         })
+    );
+    // No `kind` in a TCP route or in its Service: the CRD declares none.
+    assert!(
+        route["spec"]["routes"][0].get("kind").is_none(),
+        "{route:#}"
+    );
+    assert!(
+        route["spec"]["routes"][0]["services"][0]
+            .get("kind")
+            .is_none()
     );
     // No TLS: the connection passes through as it is.
     assert!(route["spec"].get("tls").is_none(), "{route:#}");

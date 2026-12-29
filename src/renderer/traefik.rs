@@ -216,16 +216,26 @@ pub struct IngressRouteTCPSpec {
     pub routes: Vec<TcpRoute>,
 }
 
-/// One rule of a TCP route.
+/// One rule of a TCP route. It has no `kind`, and neither has its Service:
+/// the CRD of `IngressRouteTCP` declares none, where the rule of an
+/// `IngressRoute` has both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TcpRoute {
-    /// Always `Rule`.
-    pub kind: &'static str,
     /// Always [`TCP_MATCH`].
     pub r#match: &'static str,
     /// The Service behind the route.
-    pub services: Vec<Service>,
+    pub services: Vec<TcpService>,
+}
+
+/// The Service behind a TCP route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpService {
+    /// Name of the Service.
+    pub name: String,
+    /// `spec.ports[].port` of the Service.
+    pub port: i32,
 }
 
 /// Renders the TCP route of one route of `spec.routes`, on the entry point
@@ -247,10 +257,8 @@ pub fn render_tcp(
         spec: IngressRouteTCPSpec {
             entry_points: vec![entry_point.to_owned()],
             routes: vec![TcpRoute {
-                kind: "Rule",
                 r#match: TCP_MATCH,
-                services: vec![Service {
-                    kind: "Service",
+                services: vec![TcpService {
                     name: route.service.name.clone(),
                     port: route.service.port,
                 }],
