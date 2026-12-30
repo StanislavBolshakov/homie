@@ -35,7 +35,7 @@ One cluster role, bound to the service account of `homie-system`:
 | `exposures.homie.twistedminds.ru/status` | patch |
 | `ingressroutes.traefik.io` | get, list, watch, create, patch (a server-side apply), delete. The API server authorizes an apply that creates the object as `create` |
 | `ingressroutetcps.traefik.io` | get, list, watch, create, patch (a server-side apply), delete. The same, for the TCP routes of `spec.routes` |
-| `services` | get, list, watch |
+| `services` | get. A pass reads the Service that a spec names when it looks for it; none is listed or watched |
 | `endpointslices.discovery.k8s.io` | get, list. The active check reads the endpoints of the Service behind a TCP route |
 | `events.events.k8s.io` | create, patch. Written in the namespace of the Exposure |
 

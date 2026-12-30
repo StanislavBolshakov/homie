@@ -20,6 +20,8 @@ use kube::runtime::watcher::Event;
 use serde_json::json;
 
 const WEB: &str = "/apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-web-internal";
+const SERVICE: &str = "/api/v1/namespaces/git/services/forgejo";
+const SSH_SERVICE: &str = "/api/v1/namespaces/git/services/forgejo-ssh";
 const SSH: &str = "/apis/traefik.io/v1alpha1/namespaces/git/ingressroutetcps/git-ssh-internal";
 
 /// Hands the caches of the rig what the server holds of the Exposure, as the
@@ -216,7 +218,7 @@ async fn a_second_controller_finds_every_object_in_place() {
     // After a restart the caches list what the server holds, and nothing
     // remembered of the pass before is needed.
     let api = FakeApi::start().await;
-    let mut caches = Caches::with_services(&[service(), ssh_service()]);
+    let mut caches = Caches::served(&api, &[service(), ssh_service()]);
     let first = context_on(config_with_tcp(None), &api, &caches, false).await;
     let exposure = exposure_with_routes(&[HOST], &[]);
     pass::stored(&api, &exposure);
@@ -242,7 +244,9 @@ async fn a_second_controller_finds_every_object_in_place() {
     assert_eq!(
         requests(&api.sent()),
         [
+            format!("GET {SERVICE}"),
             format!("GET {WEB}"),
+            format!("GET {SSH_SERVICE}"),
             format!("GET {SSH}"),
             "GET /apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-external".to_owned(),
         ]
@@ -253,7 +257,7 @@ async fn a_second_controller_finds_every_object_in_place() {
 #[tokio::test]
 async fn a_route_changed_by_hand_is_put_back_and_only_that_one() {
     let api = FakeApi::start().await;
-    let mut caches = Caches::with_services(&[service(), ssh_service()]);
+    let mut caches = Caches::served(&api, &[service(), ssh_service()]);
     let ctx = context_on(config_with_tcp(None), &api, &caches, false).await;
     let exposure = exposure_with_routes(&[HOST], &[]);
     pass::stored(&api, &exposure);
@@ -269,7 +273,9 @@ async fn a_route_changed_by_hand_is_put_back_and_only_that_one() {
     assert_eq!(
         requests(&api.sent()),
         [
+            format!("GET {SERVICE}"),
             format!("GET {WEB}"),
+            format!("GET {SSH_SERVICE}"),
             format!("GET {SSH}"),
             format!("PATCH {SSH}"),
             "GET /apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-external".to_owned(),

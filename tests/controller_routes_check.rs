@@ -101,7 +101,7 @@ async fn a_tcp_route_is_ready_when_the_entry_point_takes_the_connection_and_an_e
             )),
         ),
         &api,
-        &Caches::with_services(&[service(), ssh_service()]),
+        &Caches::served(&api, &[service(), ssh_service()]),
         false,
     )
     .await;
@@ -161,7 +161,7 @@ async fn a_tcp_route_whose_service_has_no_ready_endpoint_is_not_ready() {
             )),
         ),
         &api,
-        &Caches::with_services(&[service(), ssh_service()]),
+        &Caches::served(&api, &[service(), ssh_service()]),
         false,
     )
     .await;
@@ -204,7 +204,7 @@ async fn a_tcp_route_whose_service_has_no_ready_endpoint_is_not_ready() {
             )),
         ),
         &api,
-        &Caches::with_services(&[service(), ssh_service()]),
+        &Caches::served(&api, &[service(), ssh_service()]),
         false,
     )
     .await;
@@ -246,7 +246,7 @@ async fn a_tcp_route_nobody_listens_on_is_refused() {
             )),
         ),
         &api,
-        &Caches::with_services(&[service(), ssh_service()]),
+        &Caches::served(&api, &[service(), ssh_service()]),
         false,
     )
     .await;
@@ -276,7 +276,7 @@ fn older(caches: &mut Caches) -> Exposure {
 #[tokio::test]
 async fn a_tcp_port_an_older_exposure_publishes_is_a_conflict() {
     let api = FakeApi::start().await;
-    let mut caches = Caches::with_services(&[service(), ssh_service()]);
+    let mut caches = Caches::served(&api, &[service(), ssh_service()]);
     let older = older(&mut caches);
     let ctx = context_on(pass::config_with_tcp(None), &api, &caches, true).await;
     // This Exposure is from January; one without a time is older.
@@ -321,7 +321,7 @@ async fn a_tcp_port_an_older_exposure_publishes_is_a_conflict() {
 #[tokio::test]
 async fn a_tcp_route_of_someone_else_on_the_entry_point_is_a_conflict() {
     let api = FakeApi::start().await;
-    let mut caches = Caches::with_services(&[service(), ssh_service()]);
+    let mut caches = Caches::served(&api, &[service(), ssh_service()]);
     let theirs = json!({
         "apiVersion": "traefik.io/v1alpha1",
         "kind": "IngressRouteTCP",
@@ -355,7 +355,7 @@ async fn a_tcp_route_of_someone_else_on_the_entry_point_is_a_conflict() {
 #[tokio::test]
 async fn the_object_of_a_route_that_became_a_conflict_goes() {
     let api = FakeApi::start().await;
-    let mut caches = Caches::with_services(&[service(), ssh_service()]);
+    let mut caches = Caches::served(&api, &[service(), ssh_service()]);
     let ctx = context_on(pass::config_with_tcp(None), &api, &caches, false).await;
     stored(&api, &exposure_with_routes(&[HOST], &[]));
     pass(&ctx, &held(&api)).await;
@@ -407,7 +407,7 @@ async fn a_hostname_an_older_exposure_claims_is_said_by_every_route_and_nothing_
         response("200 OK", &["Content-Type: text/plain"], "Forgejo\n"),
     )
     .await;
-    let mut caches = Caches::with_services(&[service(), ssh_service()]);
+    let mut caches = Caches::served(&api, &[service(), ssh_service()]);
     // The older Exposure publishes `other.example.com`: what claims a name
     // is the publication, not the target.
     let mut older = exposure(&[OTHER_HOSTNAME], &[]);

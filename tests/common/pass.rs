@@ -194,30 +194,36 @@ pub struct Caches {
     pub routes: Writer<DynamicObject>,
     /// Every TCP route, ours and the others.
     pub tcp_routes: Writer<DynamicObject>,
-    /// Every Service.
-    pub services: Writer<Service>,
 }
 
 impl Caches {
-    /// Four empty stores.
+    /// Three empty stores.
     pub fn new() -> Self {
         Self {
             exposures: Writer::new(()),
             routes: Writer::new(route::kube::api_resource()),
             tcp_routes: Writer::new(route::kube::tcp_api_resource()),
-            services: Writer::new(()),
         }
     }
 
-    /// The Services given, and nothing else.
-    pub fn with_services(services: &[Service]) -> Self {
-        let mut caches = Self::new();
+    /// Three empty stores, with the Services given on the server of `api`, as
+    /// the API server would hold them.
+    pub fn served(api: &FakeApi, services: &[Service]) -> Self {
         for service in services {
-            caches
-                .services
-                .apply_watcher_event(&Event::Apply(service.clone()));
+            let namespace = service
+                .metadata
+                .namespace
+                .clone()
+                .expect("a namespace of the Service");
+            let name = service
+                .metadata
+                .name
+                .clone()
+                .expect("a name of the Service");
+            let object = serde_json::to_value(service).expect("the Service is JSON");
+            api.put(Kind::Service, &namespace, &name, object);
         }
-        caches
+        Self::new()
     }
 
     /// Puts a route in the HTTPS cache, as a watch would hand it on.
@@ -258,9 +264,9 @@ impl Caches {
     }
 }
 
-/// The context of a pass. The Service is in the cache when `cached` is set.
-pub async fn context(config: Config, api: &FakeApi, cached: Option<Service>) -> Arc<Context> {
-    let caches = Caches::with_services(&cached.into_iter().collect::<Vec<_>>());
+/// The context of a pass. The Service is on the server when `stored` is set.
+pub async fn context(config: Config, api: &FakeApi, stored: Option<Service>) -> Arc<Context> {
+    let caches = Caches::served(api, &stored.into_iter().collect::<Vec<_>>());
     wired(
         config,
         api,
@@ -272,12 +278,13 @@ pub async fn context(config: Config, api: &FakeApi, cached: Option<Service>) -> 
 }
 
 /// The context of a pass whose events are written to the server of the test.
+/// The Service is on the server when `stored` is set.
 pub async fn context_with_events(
     config: Config,
     api: &FakeApi,
-    cached: Option<Service>,
+    stored: Option<Service>,
 ) -> Arc<Context> {
-    let caches = Caches::with_services(&cached.into_iter().collect::<Vec<_>>());
+    let caches = Caches::served(api, &stored.into_iter().collect::<Vec<_>>());
     wired(
         config,
         api,
@@ -326,7 +333,6 @@ pub async fn wired(
         caches.exposures.as_reader(),
         caches.routes.as_reader(),
         caches.tcp_routes.as_reader(),
-        caches.services.as_reader(),
         prober,
         dns,
         events,

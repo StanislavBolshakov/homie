@@ -57,7 +57,7 @@ impl Rig {
     }
 
     /// The same, for an Exposure with several routes: the site serves TCP on
-    /// 22, and the Services of both routes are in the cache.
+    /// 22, and the Services of both routes are on the server.
     pub async fn start_routes(provider: bool, events: bool, readiness: Option<&str>) -> Self {
         Self::around(
             RouterLab::shared().router().await,
@@ -108,21 +108,21 @@ impl Rig {
             dns,
             events,
             pass::config(readiness),
-            pass::Caches::with_services(&[service()]),
+            &[service()],
             exposure(&[pass::HOST], &[]),
         )
         .await
     }
 
     /// For an Exposure with several routes ([`pass::exposure_with_routes`]):
-    /// the site serves TCP on 22, and the Services of both routes are in the
-    /// cache. The Exposure is stored as the shorthand one is.
+    /// the site serves TCP on 22, and the Services of both routes are on the
+    /// server. The Exposure is stored as the shorthand one is.
     pub async fn with_routes(dns: Vec<Dns>, events: bool, readiness: Option<&str>) -> Self {
         Self::built(
             dns,
             events,
             pass::config_with_tcp(readiness),
-            pass::Caches::with_services(&[service(), ssh_service()]),
+            &[service(), ssh_service()],
             exposure_with_routes(&[pass::HOST], &[]),
         )
         .await
@@ -132,10 +132,11 @@ impl Rig {
         dns: Vec<Dns>,
         events: bool,
         config: homie::config::Config,
-        caches: pass::Caches,
+        services: &[k8s_openapi::api::core::v1::Service],
         exposure: Exposure,
     ) -> Self {
         let api = FakeApi::start().await;
+        let caches = pass::Caches::served(&api, services);
         let emitter = if events {
             Emitter::new(api.client(), Some("homie-test".to_owned()))
         } else {

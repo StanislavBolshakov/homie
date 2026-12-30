@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const ROUTE: &str = "/apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-internal";
 const EXTERNAL: &str = "/apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-external";
+const SERVICE: &str = "/api/v1/namespaces/git/services/forgejo";
 
 /// The `readiness` section: short bounds.
 fn readiness(resolver: SocketAddr, port: u16, ca_files: &[PathBuf], insecure: bool) -> String {
@@ -85,7 +86,11 @@ async fn a_route_that_answers_is_served_and_checked_again_after_the_interval() {
     let again = pass(&ctx, &held(&api)).await;
     assert_eq!(
         requests(&api.sent()),
-        [format!("GET {ROUTE}"), format!("GET {EXTERNAL}")]
+        [
+            format!("GET {SERVICE}"),
+            format!("GET {ROUTE}"),
+            format!("GET {EXTERNAL}")
+        ]
     );
     assert!(about(again.after, 300), "{:?}", again.after);
 }
@@ -184,7 +189,11 @@ async fn a_hostname_that_does_not_resolve_stops_at_dns_and_is_retried_after_its_
     let again = pass(&ctx, &held(&api)).await;
     assert_eq!(
         requests(&api.sent()),
-        [format!("GET {ROUTE}"), format!("GET {EXTERNAL}")]
+        [
+            format!("GET {SERVICE}"),
+            format!("GET {ROUTE}"),
+            format!("GET {EXTERNAL}")
+        ]
     );
     assert!(about(again.after, 30), "{:?}", again.after);
     assert_eq!(status(&api).conditions[0].reason, "DnsNotResolved");

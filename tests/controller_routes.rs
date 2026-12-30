@@ -23,15 +23,19 @@ use serde_json::json;
 const WEB: &str = "/apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-web-internal";
 const SSH: &str = "/apis/traefik.io/v1alpha1/namespaces/git/ingressroutetcps/git-ssh-internal";
 const EXTERNAL: &str = "/apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-external";
+const SERVICE: &str = "/api/v1/namespaces/git/services/forgejo";
+const SSH_SERVICE: &str = "/api/v1/namespaces/git/services/forgejo-ssh";
 const EXPOSURE: &str = "/apis/homie.twistedminds.ru/v1alpha1/namespaces/git/exposures/git";
 
-/// The first pass over an Exposure with two routes: the finalizer, the HTTPS
-/// route, the TCP route, a look for an external route that is not there, the
-/// status.
-const FIRST_PASS: [&str; 7] = [
+/// The first pass over an Exposure with two routes: the finalizer, the
+/// Service and the HTTPS route, the Service and the TCP route, a look for an
+/// external route that is not there, the status.
+const FIRST_PASS: [&str; 9] = [
     "PATCH /apis/homie.twistedminds.ru/v1alpha1/namespaces/git/exposures/git",
+    "GET /api/v1/namespaces/git/services/forgejo",
     "GET /apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-web-internal",
     "PATCH /apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-web-internal",
+    "GET /api/v1/namespaces/git/services/forgejo-ssh",
     "GET /apis/traefik.io/v1alpha1/namespaces/git/ingressroutetcps/git-ssh-internal",
     "PATCH /apis/traefik.io/v1alpha1/namespaces/git/ingressroutetcps/git-ssh-internal",
     "GET /apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-external",
@@ -40,7 +44,7 @@ const FIRST_PASS: [&str; 7] = [
 
 /// A context with both Services of the routes, and no event written.
 async fn context(api: &FakeApi, config: homie::config::Config) -> (Arc<Context>, Caches) {
-    let caches = Caches::with_services(&[service(), ssh_service()]);
+    let caches = Caches::served(api, &[service(), ssh_service()]);
     let ctx = context_on(config, api, &caches, false).await;
     (ctx, caches)
 }
@@ -87,7 +91,7 @@ async fn a_new_exposure_with_routes_gets_one_object_per_route_and_a_line_per_rou
 
     // The HTTPS route is what the one route of a shorthand Exposure is,
     // under the name of the route.
-    let applied = &sent[2].body;
+    let applied = &sent[3].body;
     assert_eq!(applied["kind"], "IngressRoute");
     assert_eq!(applied["metadata"]["name"], "git-web-internal");
     assert_eq!(applied["metadata"]["labels"][LABEL_MANAGED_BY], "homie");
@@ -115,7 +119,7 @@ async fn a_new_exposure_with_routes_gets_one_object_per_route_and_a_line_per_rou
 
     // The TCP route takes every connection of its entry point, and
     // terminates no TLS.
-    let applied = &sent[4].body;
+    let applied = &sent[6].body;
     assert_eq!(applied["apiVersion"], "traefik.io/v1alpha1");
     assert_eq!(applied["kind"], "IngressRouteTCP");
     assert_eq!(applied["metadata"]["name"], "git-ssh-internal");
@@ -134,7 +138,7 @@ async fn a_new_exposure_with_routes_gets_one_object_per_route_and_a_line_per_rou
             }],
         })
     );
-    for applied in [&sent[2].body, &sent[4].body] {
+    for applied in [&sent[3].body, &sent[6].body] {
         assert!(applied["metadata"].get("resourceVersion").is_none());
     }
 
@@ -142,7 +146,7 @@ async fn a_new_exposure_with_routes_gets_one_object_per_route_and_a_line_per_rou
     // what the routes come to.
     let status = status(&api);
     assert_eq!(
-        sent[6].body["status"]["routes"].as_array().unwrap().len(),
+        sent[8].body["status"]["routes"].as_array().unwrap().len(),
         2
     );
     let line = route_status(&status, "web");
@@ -222,7 +226,9 @@ async fn a_second_pass_writes_nothing() {
     assert_eq!(
         requests(&api.sent()),
         [
+            format!("GET {SERVICE}"),
             format!("GET {WEB}"),
+            format!("GET {SSH_SERVICE}"),
             format!("GET {SSH}"),
             format!("GET {EXTERNAL}")
         ]
@@ -249,6 +255,7 @@ async fn a_route_taken_out_of_the_spec_loses_its_object_and_the_others_stay() {
     assert_eq!(
         wire,
         [
+            format!("GET {SERVICE}"),
             format!("GET {WEB}"),
             format!("GET {EXTERNAL}"),
             format!("GET {SSH}"),
@@ -305,7 +312,7 @@ async fn a_route_whose_port_no_entry_point_of_the_site_serves_is_not_configured(
 async fn a_route_whose_service_is_missing_says_so_and_the_others_are_published() {
     let api = FakeApi::start().await;
     stored(&api, &exposure_with_routes(&[HOST], &[]));
-    let caches = Caches::with_services(&[service()]);
+    let caches = Caches::served(&api, &[service()]);
     let ctx = context_on(config_with_tcp(None), &api, &caches, false).await;
     pass(&ctx, &held(&api)).await;
 
@@ -343,7 +350,7 @@ async fn an_object_of_another_exposure_at_the_name_of_a_route_is_a_conflict_of_t
         "spec": { "entryPoints": ["ssh"], "routes": [] },
     });
     api.put(Kind::TcpRoute, "git", "git-ssh-internal", theirs.clone());
-    let mut caches = Caches::with_services(&[service(), ssh_service()]);
+    let mut caches = Caches::served(&api, &[service(), ssh_service()]);
     caches.tcp_route(theirs.clone());
     let ctx = context_on(config_with_tcp(None), &api, &caches, false).await;
     stored(&api, &exposure_with_routes(&[HOST], &[]));

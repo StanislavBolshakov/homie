@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use k8s_openapi::api::core::v1::Service;
 use kube::core::{ApiResource, DynamicObject};
-use kube::runtime::reflector::ObjectRef;
 use kube::runtime::reflector::Store;
 use kube::{Api, Client};
 
@@ -100,8 +99,6 @@ pub struct Context {
     pub routes_cache: Store<DynamicObject>,
     /// Every TCP route in every namespace, ours and the others.
     pub tcp_routes_cache: Store<DynamicObject>,
-    /// Every Service.
-    pub services: Store<Service>,
     /// The active check. `None`: it is not configured.
     pub prober: Option<Prober>,
     /// The DNS providers: CoreDNS first, then MikroTik. Empty: none is
@@ -129,7 +126,6 @@ impl Context {
         exposures: Store<Exposure>,
         routes_cache: Store<DynamicObject>,
         tcp_routes_cache: Store<DynamicObject>,
-        services: Store<Service>,
         prober: Option<Prober>,
         dns: Vec<Dns>,
         events: Emitter,
@@ -142,7 +138,6 @@ impl Context {
             exposures,
             routes_cache,
             tcp_routes_cache,
-            services,
             prober,
             dns,
             events,
@@ -247,11 +242,6 @@ fn cached(cache: &Store<DynamicObject>) -> Vec<serde_json::Value> {
         .iter()
         .filter_map(|route| serde_json::to_value(route.as_ref()).ok())
         .collect()
-}
-
-/// The key of a Service in the cache.
-pub fn service_ref(namespace: &str, name: &str) -> ObjectRef<Service> {
-    ObjectRef::new(name).within(namespace)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

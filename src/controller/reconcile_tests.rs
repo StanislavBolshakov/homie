@@ -48,7 +48,6 @@ fn context(client: kube::Client) -> Arc<Context> {
         Writer::<Exposure>::new(()).as_reader(),
         Writer::<kube::core::DynamicObject>::new(resource).as_reader(),
         Writer::<kube::core::DynamicObject>::new(tcp_resource).as_reader(),
-        Writer::<k8s_openapi::api::core::v1::Service>::new(()).as_reader(),
         None,
         Vec::new(),
         events::Emitter::off(),

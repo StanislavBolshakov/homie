@@ -137,7 +137,9 @@ fn the_rights_are_exactly_the_ones_listed() {
                 "ingressroutetcps",
                 &["get", "list", "watch", "create", "patch", "delete"]
             ),
-            rule(&[""], "services", &["get", "list", "watch"]),
+            // A Service that a spec names is read by a pass when it looks
+            // for it, and nothing more.
+            rule(&[""], "services", &["get"]),
             rule(&["discovery.k8s.io"], "endpointslices", &["get", "list"]),
             rule(&["events.k8s.io"], "events", &["create", "patch"]),
         ])

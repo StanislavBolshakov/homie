@@ -424,6 +424,7 @@ tests/
   controller_routes.rs an Exposure with several routes: one object per route, a line per route, and the fate of one apart from the others
   controller_routes_check.rs the check of a TCP route inside a pass, and the conflicts of a TCP port
   controller_routes_cleanup.rs the records of several routes written once, the deletion, and what a second controller finds
+  controller_service.rs the Service of a spec inside a pass: read from the API server when a pass looks for it, missing, or without the port
   route_apply.rs        the apply of a route: server-side, forced, never over a foreign object
   route_removals.rs     the removal of a route: only ours, this Exposure's, and gone is gone
   renderer_crd.rs       every object the renderer makes, against the fields the CRD of Traefik declares
@@ -509,10 +510,12 @@ Next to every file that has a pure function is its `<name>_tests.rs`.
 | Memory limit | 64 MiB |
 | CPU request | 10m |
 
-The design serves the target: one process, two runtime worker threads, four
-informer caches (Exposures, IngressRoutes, IngressRouteTCPs, Services), no
+The design serves the target: one process, two runtime worker threads, three
+informer caches (Exposures, IngressRoutes, IngressRouteTCPs), no
 state of its own, status patches only on change, and one `GET` per
-publication, per route of `spec.routes`, and per pass to the API server.
+publication, per route of `spec.routes`, and per pass to the API server, and
+one for the Service that a pass looks for: a Service is read when it is
+needed and cached nowhere.
 The numbers were measured with 1, 10 and 100
 Exposures on a single-node cluster.
 

@@ -2,10 +2,11 @@
 //!
 //! The controller watches the Exposures and feeds its own store. The routes
 //! are watched twice, once for the triggers and once for the cache that the
-//! conflict check reads, and so are the TCP routes. The Services are watched
-//! for the cache alone. The live route of a publication is never read from a
-//! cache: it is read from the API server, one `GET` per pass. A watch that
-//! failed is asked again after a wait, from 800 ms to 30 s.
+//! conflict check reads, and so are the TCP routes. A Service is watched
+//! nowhere: a pass reads it from the API server when it looks for one. The
+//! live route of a publication is never read from a cache: it is read from the
+//! API server, one `GET` per pass. A watch that failed is asked again after a
+//! wait, from 800 ms to 30 s.
 
 pub mod check;
 pub mod context;
@@ -55,7 +56,6 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use futures::StreamExt;
-use k8s_openapi::api::core::v1::Service;
 use kube::core::DynamicObject;
 use kube::runtime::WatchStreamExt;
 use kube::runtime::controller::{Config as ControllerConfig, Controller, Error as ControllerError};
@@ -154,7 +154,6 @@ async fn drive(
     crate::observability::start(client.clone(), exposures.clone(), &dns, endpoints).await?;
     let route_writer = Writer::<DynamicObject>::new(routes.clone());
     let tcp_route_writer = Writer::<DynamicObject>::new(tcp_routes.clone());
-    let service_writer = Writer::<Service>::new(());
     let ctx = Arc::new(Context::new(
         config,
         client.clone(),
@@ -163,7 +162,6 @@ async fn drive(
         exposures,
         route_writer.as_reader(),
         tcp_route_writer.as_reader(),
-        service_writer.as_reader(),
         prober,
         dns,
         emitter,
@@ -233,11 +231,6 @@ async fn drive(
         watcher::watcher(tcp_routes_api, watcher::Config::default()),
     )
     .default_backoff();
-    let service_cache = reflector(
-        service_writer,
-        watcher::watcher(Api::<Service>::all(client), watcher::Config::default()),
-    )
-    .default_backoff();
     let passed = stream.map(|step| match step {
         // The object was deleted, or never reached the store: whatever the
         // pass before remembered of it, nothing will come for it again.
@@ -256,10 +249,9 @@ async fn drive(
     let caches = route_cache.map(|step| step.map(|_| ()).map_err(|error| error.to_string()));
     let tcp_caches =
         tcp_route_cache.map(|step| step.map(|_| ()).map_err(|error| error.to_string()));
-    let services = service_cache.map(|step| step.map(|_| ()).map_err(|error| error.to_string()));
     shutdown::until_the_end(
         passed,
-        futures::stream::select(caches, futures::stream::select(tcp_caches, services)),
+        futures::stream::select(caches, tcp_caches),
         caches_stops,
     )
     .await;

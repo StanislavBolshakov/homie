@@ -21,6 +21,7 @@ use serde_json::json;
 const EXPOSURE: &str = "/apis/homie.twistedminds.ru/v1alpha1/namespaces/git/exposures/git";
 const INTERNAL: &str = "/apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-internal";
 const EXTERNAL: &str = "/apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-external";
+const SERVICE: &str = "/api/v1/namespaces/git/services/forgejo";
 const OTHER_FINALIZER: &str = "other.example.com/cleanup";
 
 async fn ready_context(api: &FakeApi) -> std::sync::Arc<Context> {
@@ -28,9 +29,11 @@ async fn ready_context(api: &FakeApi) -> std::sync::Arc<Context> {
 }
 
 /// The first pass over an Exposure published inside: the finalizer, the
-/// route, a look for an external route that is not there, the status.
-const FIRST_PASS: [&str; 5] = [
+/// Service, the route, a look for an external route that is not there, the
+/// status.
+const FIRST_PASS: [&str; 6] = [
     "PATCH /apis/homie.twistedminds.ru/v1alpha1/namespaces/git/exposures/git",
+    "GET /api/v1/namespaces/git/services/forgejo",
     "GET /apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-internal",
     "PATCH /apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-internal",
     "GET /apis/traefik.io/v1alpha1/namespaces/git/ingressroutes/git-external",
@@ -55,13 +58,13 @@ async fn a_new_exposure_gets_its_finalizer_its_route_and_its_status() {
     );
     assert_eq!(sent[0].content_type, "application/merge-patch+json");
     // Server-side apply: the manager of HOMIE, and forced.
-    assert_eq!(sent[2].content_type, "application/apply-patch+yaml");
+    assert_eq!(sent[3].content_type, "application/apply-patch+yaml");
     assert!(
-        sent[2].query.contains("fieldManager=homie") && sent[2].query.contains("force=true"),
+        sent[3].query.contains("fieldManager=homie") && sent[3].query.contains("force=true"),
         "{}",
-        sent[2].query
+        sent[3].query
     );
-    assert_eq!(sent[4].content_type, "application/merge-patch+json");
+    assert_eq!(sent[5].content_type, "application/merge-patch+json");
 }
 
 #[tokio::test]
@@ -72,7 +75,7 @@ async fn the_route_is_what_the_renderer_made_and_nothing_else() {
     let ctx = ready_context(&api).await;
     pass(&ctx, &exposure).await;
 
-    let applied = &api.sent()[2].body;
+    let applied = &api.sent()[3].body;
     assert_eq!(applied["apiVersion"], "traefik.io/v1alpha1");
     assert_eq!(applied["kind"], "IngressRoute");
     assert_eq!(applied["metadata"]["name"], "git-internal");
@@ -142,7 +145,7 @@ async fn the_status_says_what_was_delivered_and_what_was_not() {
     assert_eq!(condition(&status, "Degraded").status, "True");
 
     // The status patch carries the status and nothing else.
-    let patch = &api.sent()[4].body;
+    let patch = &api.sent()[5].body;
     assert_eq!(patch.as_object().map(|body| body.len()), Some(1));
     assert!(patch.get("status").is_some());
 }
@@ -160,7 +163,11 @@ async fn the_next_pass_sends_nothing_but_reads() {
     assert_eq!(again.after, Some(Duration::from_secs(600)));
     assert_eq!(
         requests(&api.sent()),
-        [format!("GET {INTERNAL}"), format!("GET {EXTERNAL}")]
+        [
+            format!("GET {SERVICE}"),
+            format!("GET {INTERNAL}"),
+            format!("GET {EXTERNAL}")
+        ]
     );
 }
 
@@ -185,13 +192,14 @@ async fn a_changed_spec_updates_the_route_and_the_status() {
     assert_eq!(
         requests(&api.sent()),
         [
+            format!("GET {SERVICE}"),
             format!("GET {INTERNAL}"),
             format!("PATCH {INTERNAL}"),
             format!("GET {EXTERNAL}"),
             format!("PATCH {EXPOSURE}/status"),
         ]
     );
-    let applied = &api.sent()[1].body;
+    let applied = &api.sent()[2].body;
     assert_eq!(
         applied["spec"]["routes"][0]["match"],
         "Host(`git.example.com`) || Host(`ci.example.com`)"
@@ -250,6 +258,7 @@ async fn an_exposure_that_publishes_nothing_withdraws_what_it_had() {
     assert_eq!(
         requests(&api.sent()),
         [
+            format!("GET {SERVICE}"),
             format!("GET {INTERNAL}"),
             format!("DELETE {INTERNAL}"),
             format!("GET {EXTERNAL}"),
@@ -282,6 +291,7 @@ async fn turning_the_publication_off_removes_the_route() {
     assert_eq!(
         requests(&api.sent()),
         [
+            format!("GET {SERVICE}"),
             format!("GET {INTERNAL}"),
             format!("DELETE {INTERNAL}"),
             format!("GET {EXTERNAL}"),
@@ -295,63 +305,6 @@ async fn turning_the_publication_off_removes_the_route() {
         condition(&status, "InternalRouteReady").reason,
         reason::DISABLED
     );
-}
-
-#[tokio::test]
-async fn a_service_that_is_not_there_publishes_nothing() {
-    let api = FakeApi::start().await;
-    let exposure = exposure(&[HOST], &[]);
-    stored(&api, &exposure);
-    let ctx = context(config(None), &api, None).await;
-
-    pass(&ctx, &exposure).await;
-    assert!(api.writes(Kind::Route).is_empty());
-    let status = status(&api);
-    assert_eq!(
-        condition(&status, "InternalRouteReady").reason,
-        reason::SERVICE_NOT_FOUND
-    );
-    assert_eq!(
-        condition(&status, "CoreDNSReady").reason,
-        reason::SERVICE_NOT_FOUND
-    );
-    assert!(
-        requests(&api.sent())
-            .iter()
-            .any(|request| request.ends_with("/services/forgejo"))
-    );
-}
-
-#[tokio::test]
-async fn a_service_the_cache_has_not_yet_is_read_from_the_api() {
-    let api = FakeApi::start().await;
-    let service = service();
-    api.put(
-        Kind::Service,
-        "git",
-        "forgejo",
-        serde_json::to_value(&service).expect("the Service is JSON"),
-    );
-    let exposure = exposure(&[HOST], &[]);
-    stored(&api, &exposure);
-    let ctx = context(config(None), &api, None).await;
-
-    pass(&ctx, &exposure).await;
-    assert_eq!(api.writes(Kind::Route).len(), 1);
-    assert_eq!(status(&api).conditions[0].reason, reason::APPLIED);
-}
-
-#[tokio::test]
-async fn a_port_the_service_does_not_have_publishes_nothing() {
-    let api = FakeApi::start().await;
-    let mut exposure = exposure(&[HOST], &[]);
-    exposure.spec.service_ref.as_mut().unwrap().port = 8080;
-    stored(&api, &exposure);
-    let ctx = ready_context(&api).await;
-
-    pass(&ctx, &exposure).await;
-    assert!(api.writes(Kind::Route).is_empty());
-    assert_eq!(status(&api).conditions[0].reason, reason::PORT_NOT_FOUND);
 }
 
 #[tokio::test]

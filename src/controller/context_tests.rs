@@ -32,7 +32,6 @@ fn context() -> (Context, Writer<DynamicObject>) {
         Writer::<Exposure>::new(()).as_reader(),
         reader,
         tcp_reader,
-        Writer::<k8s_openapi::api::core::v1::Service>::new(()).as_reader(),
         None,
         Vec::new(),
         crate::controller::events::Emitter::off(),
