@@ -1,12 +1,12 @@
 //! The controller: the loop that reconciles Exposures, and the caches it reads.
 //!
-//! The controller watches the Exposures and feeds its own store. The routes
-//! are watched twice, once for the triggers and once for the cache that the
-//! conflict check reads, and so are the TCP routes. A Service is watched
-//! nowhere: a pass reads it from the API server when it looks for one. The
-//! live route of a publication is never read from a cache: it is read from the
-//! API server, one `GET` per pass. A watch that failed is asked again after a
-//! wait, from 800 ms to 30 s.
+//! The controller watches the Exposures and feeds its own store. Each kind
+//! of route, HTTPS and TCP, is watched once: the watch fills the cache that the
+//! conflict check reads, and every object it hands on wakes the Exposures it
+//! concerns. A Service is watched nowhere: a pass reads it from the API server
+//! when it looks for one. The live route of a publication is never read from a
+//! cache: it is read from the API server, one `GET` per pass. A watch that
+//! failed is asked again after a wait, from 800 ms to 30 s.
 
 pub mod check;
 pub mod context;
@@ -19,7 +19,6 @@ pub mod multi_check;
 pub mod reconcile;
 pub mod routes;
 pub mod service;
-mod shutdown;
 
 #[cfg(test)]
 mod service_tests;
@@ -42,9 +41,6 @@ mod finalizer_tests;
 mod reconcile_tests;
 
 #[cfg(test)]
-mod shutdown_tests;
-
-#[cfg(test)]
 mod triggers_tests;
 
 pub use context::Context;
@@ -53,6 +49,7 @@ pub use routes::Outcome;
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::pin;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -60,7 +57,6 @@ use kube::core::DynamicObject;
 use kube::runtime::WatchStreamExt;
 use kube::runtime::controller::{Config as ControllerConfig, Controller, Error as ControllerError};
 use kube::runtime::reflector::ObjectRef;
-use kube::runtime::reflector::reflector;
 use kube::runtime::reflector::store::Writer;
 use kube::runtime::watcher;
 use kube::{Api, Client};
@@ -170,10 +166,9 @@ async fn drive(
     let tcp_mapper = Arc::clone(&ctx);
     let routes_api = Api::<DynamicObject>::all_with(client.clone(), &routes);
     let tcp_routes_api = Api::<DynamicObject>::all_with(client.clone(), &tcp_routes);
-    // The signal ends the caches, and the controller after what it has in
-    // flight. A watch never ends by itself (shutdown.rs).
+    // The signal ends the controller after what it has in flight, and the
+    // watches with it. A watch never ends by itself.
     let (tell, listen) = tokio::sync::watch::channel(false);
-    let mut caches_listen = listen.clone();
     tokio::spawn(async move {
         shutdown.await;
         let _ = tell.send(true);
@@ -182,14 +177,17 @@ async fn drive(
         let mut listen = listen;
         let _ = listen.changed().await;
     };
-    let caches_stops = async move {
-        let _ = caches_listen.changed().await;
-    };
+    // One watch per kind of route: it fills the cache, and every object it
+    // hands on wakes the Exposures it concerns.
+    let routes_watched = watcher::watcher(routes_api, watcher::Config::default())
+        .reflect(route_writer)
+        .touched_objects();
+    let tcp_routes_watched = watcher::watcher(tcp_routes_api, watcher::Config::default())
+        .reflect(tcp_route_writer)
+        .touched_objects();
     let stream = controller
-        .watches_with(
-            routes_api.clone(),
-            routes.clone(),
-            watcher::Config::default(),
+        .watches_stream_with(
+            routes_watched,
             move |route| {
                 let known = mapper.exposures.state();
                 let exposures = known.iter().map(Arc::as_ref).collect::<Vec<_>>();
@@ -200,11 +198,10 @@ async fn drive(
                     &exposures,
                 ))
             },
+            routes.clone(),
         )
-        .watches_with(
-            tcp_routes_api.clone(),
-            tcp_routes.clone(),
-            watcher::Config::default(),
+        .watches_stream_with(
+            tcp_routes_watched,
             move |route| {
                 let known = tcp_mapper.exposures.state();
                 let exposures = known.iter().map(Arc::as_ref).collect::<Vec<_>>();
@@ -215,22 +212,12 @@ async fn drive(
                     &exposures,
                 ))
             },
+            tcp_routes.clone(),
         )
         .with_config(ControllerConfig::default().concurrency(concurrency))
         .graceful_shutdown_on(controller_stops)
         .run(reconcile, error_policy, Arc::clone(&ctx));
 
-    // A cache that failed is asked again after a wait, from 800 ms to 30 s.
-    let route_cache = reflector(
-        route_writer,
-        watcher::watcher(routes_api, watcher::Config::default()),
-    )
-    .default_backoff();
-    let tcp_route_cache = reflector(
-        tcp_route_writer,
-        watcher::watcher(tcp_routes_api, watcher::Config::default()),
-    )
-    .default_backoff();
     let passed = stream.map(|step| match step {
         // The object was deleted, or never reached the store: whatever the
         // pass before remembered of it, nothing will come for it again.
@@ -246,15 +233,12 @@ async fn drive(
         Err(ControllerError::ReconcilerFailed(..)) => Ok(()),
         other => other.map(|_| ()).map_err(|error| error.to_string()),
     });
-    let caches = route_cache.map(|step| step.map(|_| ()).map_err(|error| error.to_string()));
-    let tcp_caches =
-        tcp_route_cache.map(|step| step.map(|_| ()).map_err(|error| error.to_string()));
-    shutdown::until_the_end(
-        passed,
-        futures::stream::select(caches, tcp_caches),
-        caches_stops,
-    )
-    .await;
+    let mut passed = pin!(passed);
+    while let Some(step) = passed.next().await {
+        if let Err(error) = step {
+            tracing::error!(%error, "a reconciliation stream failed");
+        }
+    }
     Ok(())
 }
 

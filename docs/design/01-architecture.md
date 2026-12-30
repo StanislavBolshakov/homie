@@ -388,7 +388,6 @@ src/
       rest.rs           HTTPS, Basic authentication, what a status means
   controller/
     mod.rs              the loop and its caches; when it stops
-    shutdown.rs         how the caches end with the signal, and the loop after
     context.rs          what a pass has at hand, and when it is due again
     reconcile.rs       one Exposure from the spec to the status
     routes.rs          the route of one publication
@@ -419,6 +418,7 @@ tests/
   controller_finalizer.rs the finalizer next to those of others; a deletion that waits, and one that leaves a foreign route
   controller_shutdown.rs the controller whole, stopped while a pass is in flight
   controller_streams.rs the watches of the controller when the API server cannot be reached: a stream that failed waits before it is asked again
+  controller_watches.rs the watches of the controller against the API server: one per kind it watches, and all let go when it ends
   controller_address.rs an Exposure that names an address: no Service looked for, no route, no check; a list of addresses and its changes
   controller_address_conflicts.rs the same against a foreign record, a claimed name, a refused spec
   controller_routes.rs an Exposure with several routes: one object per route, a line per route, and the fate of one apart from the others
