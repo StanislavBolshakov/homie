@@ -4,7 +4,8 @@
 //! are watched twice, once for the triggers and once for the cache that the
 //! conflict check reads, and so are the TCP routes. The Services are watched
 //! for the cache alone. The live route of a publication is never read from a
-//! cache: it is read from the API server, one `GET` per pass.
+//! cache: it is read from the API server, one `GET` per pass. A watch that
+//! failed is asked again after a wait, from 800 ms to 30 s.
 
 pub mod check;
 pub mod context;
@@ -56,6 +57,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::Service;
 use kube::core::DynamicObject;
+use kube::runtime::WatchStreamExt;
 use kube::runtime::controller::{Config as ControllerConfig, Controller, Error as ControllerError};
 use kube::runtime::reflector::ObjectRef;
 use kube::runtime::reflector::reflector;
@@ -220,18 +222,22 @@ async fn drive(
         .graceful_shutdown_on(controller_stops)
         .run(reconcile, error_policy, Arc::clone(&ctx));
 
+    // A cache that failed is asked again after a wait, from 800 ms to 30 s.
     let route_cache = reflector(
         route_writer,
         watcher::watcher(routes_api, watcher::Config::default()),
-    );
+    )
+    .default_backoff();
     let tcp_route_cache = reflector(
         tcp_route_writer,
         watcher::watcher(tcp_routes_api, watcher::Config::default()),
-    );
+    )
+    .default_backoff();
     let service_cache = reflector(
         service_writer,
         watcher::watcher(Api::<Service>::all(client), watcher::Config::default()),
-    );
+    )
+    .default_backoff();
     let passed = stream.map(|step| match step {
         // The object was deleted, or never reached the store: whatever the
         // pass before remembered of it, nothing will come for it again.

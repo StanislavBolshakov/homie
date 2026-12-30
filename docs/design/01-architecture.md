@@ -169,6 +169,9 @@ records, `ExternalUnavailable` on the condition of the external route.
   A permanent error changes the status once and waits for an event or the next
   drift check. A retryable error changes the status and requeues with
   exponential backoff: 5 s, doubling, capped at 5 minutes.
+- **A failed watch** is asked again after a wait: 800 ms, doubling to 30 s,
+  and from the start again once a step gets through. A watch that cannot
+  reach the API server is not asked thousands of times a second.
 - **The active check** keeps its own schedule ([06, section 3](06-readiness.md)).
   A pass runs a check only when the schedule allows one, and comes back when
   the next is due: after `interval` for a route that answers, after the
@@ -415,6 +418,7 @@ tests/
   controller_check_generation.rs a new generation of the Exposure starts the count of the failed checks
   controller_finalizer.rs the finalizer next to those of others; a deletion that waits, and one that leaves a foreign route
   controller_shutdown.rs the controller whole, stopped while a pass is in flight
+  controller_streams.rs the watches of the controller when the API server cannot be reached: a stream that failed waits before it is asked again
   controller_address.rs an Exposure that names an address: no Service looked for, no route, no check; a list of addresses and its changes
   controller_address_conflicts.rs the same against a foreign record, a claimed name, a refused spec
   controller_routes.rs an Exposure with several routes: one object per route, a line per route, and the fate of one apart from the others
