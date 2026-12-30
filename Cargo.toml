@@ -55,6 +55,7 @@ base64 = { version = "=0.22.1", default-features = false, features = ["std"] }
 
 [profile.release]
 # The image of the pod: small, and nothing to read in it.
+opt-level = "s"
 strip = true
 lto = "fat"
 codegen-units = 1
