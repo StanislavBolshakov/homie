@@ -69,13 +69,15 @@ pub fn fixture() -> &'static Fixture {
 }
 
 /// One directory for the files of the fixture of this test binary, used
-/// again by every run: in the build directory when Cargo says where it is,
-/// else in the temporary directory of the system. Every test binary has its
-/// own: Cargo runs them at once.
+/// again by every run: in the build directory, the one Cargo names or `target`
+/// of the repository, so that nothing is left outside of it. Every test binary
+/// has its own: Cargo runs them at once.
 fn scratch_dir() -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
+        PathBuf::from,
+    );
+    target
         .join("homie-readiness-tests")
         .join(env!("CARGO_CRATE_NAME"))
 }
