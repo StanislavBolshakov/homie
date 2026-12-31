@@ -20,8 +20,8 @@ CoreDNS is `NotApplicable`; an error while updating a managed zone is
   was `Ready=False` and `Degraded=True` while the name resolved as desired.
 - A site publishes names that CoreDNS does not hold, with the router for them;
   or names in zones that each provider covers only in part.
-- `status.published` already meant "has its records in at least one DNS
-  provider that is on".
+- `status.published` means "has its records in at least one DNS provider that
+  is on".
 
 ## Decision
 
@@ -30,30 +30,25 @@ CoreDNS is `NotApplicable`; an error while updating a managed zone is
    provider has no zone for any of the names, its condition says `False` with
    the reason `NotApplicable`, and its part counts for neither `Ready` nor
    `Degraded` ([02, section 3](../design/02-api.md)).
-2. A failure while writing in a zone the provider manages is as it was: the
-   part fails with the reason of the failure, and the `Exposure` is degraded.
-   A conflict at a name is as it was.
+2. A failure while writing in a zone the provider manages fails the part with
+   the reason of the failure, and the `Exposure` is degraded. A conflict at a
+   name is a conflict.
 3. A name that is asked for and that no DNS provider that is on has a zone
    for is nobody's to deliver: every DNS part that is on fails with
    `ZoneNotManaged`, and `Ready` is `False`. With no DNS provider at all,
-   `NotConfigured` says it, as before
+   `NotConfigured` says it
    ([ADR 0002](0002-disabled-providers-do-not-degrade.md)).
-4. Nothing else moves: `coredns.zones` stays where the zones are named. There
-   is no mapping of providers to names, no field of `Exposure`, no new type.
+4. `coredns.zones` names the zones and nothing else does: there is no
+   mapping of providers to names, no field of `Exposure` and no new type.
 
 ## Consequences
-
-### Positive
 
 - Two DNS providers cover the names each is configured for, and an `Exposure`
   is `Ready` when at least one of them delivers each of its names.
 - `Ready` and `status.published` say the same thing.
-
-### Negative
-
 - A name that was written in CoreDNS and that a later configuration takes
   out of its zones stays written there: the provider is not asked for it any
   more, and nothing says so. The sweep by hand finds it
   ([04, section 6](../design/04-ownership.md)).
-- `homie_provider_operations_total` still counts the answer of the provider
-  as `not_managed`.
+- `homie_provider_operations_total` counts the answer of the provider as
+  `not_managed`.

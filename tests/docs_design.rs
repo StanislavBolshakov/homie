@@ -1,6 +1,6 @@
 //! What is written of what is deployed, against what is committed and what
 //! the code exposes: the pod and the rights of the security document
-//! against the manifests, and the refusals of the architecture document
+//! against the manifests, and the refusals of the installation document
 //! against `src/config`. The links and the indexes of the documentation are
 //! held to the tree as well. The schema of the API document is
 //! `tests/docs_schema.rs`.
@@ -260,21 +260,18 @@ fn the_rbac_table_of_the_security_document_is_the_manifest() {
 }
 
 /// Every refusal of the configuration, as `src/config` validates it, is named
-/// by the list of the refusals in the architecture document; and nothing
+/// by the list of the refusals in the installation document; and nothing
 /// is named there that the controller does not check.
 #[test]
-fn the_refusals_of_the_architecture_document_are_the_ones_the_configuration_has() {
-    let section = section(
-        &read("docs/design/01-architecture.md"),
-        "## 6. Controller configuration",
-    );
+fn the_refusals_of_the_installation_document_are_the_ones_the_configuration_has() {
+    let section = section(&read("docs/installation.md"), "### The rules of the start");
     // The list is prose: one line of the file is several words of the list.
     let section = section.split_whitespace().collect::<Vec<_>>().join(" ");
     let refused = |phrase: &str| {
         assert!(
             section.contains(phrase),
-            "the list of the refusals of the architecture document does not name: {phrase}"
-        );
+            "the list of the refusals of the installation document does not name: {phrase}"
+        )
     };
     // The rules of the whole file (src/config/app.rs).
     refused("a `clusterId` that is empty, holds `/` or is longer than 63 characters");

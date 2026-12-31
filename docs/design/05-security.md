@@ -42,7 +42,7 @@ One cluster role, bound to the service account of `homie-system`:
 Nothing else. In particular no Secret, no Pod, no exec, and no CRD but
 its own and the two kinds of Traefik.
 [`deploy/manifests/rbac.yaml`](../../deploy/manifests/rbac.yaml) is this
-table, and a test compares the two.
+table.
 
 ## 3. Secrets
 
@@ -124,7 +124,6 @@ its documented price.
   point and nothing else. That the private VIP cannot be reached from the
   WAN is the firewall of the site. A foreign route on the public entry point
   or a wrong firewall rule are outside what HOMIE can see.
-- **A missing public DNS record protects nothing.**
 - **Foreign routes with a regexp or a wildcard rule** are not recognized as
   conflicts. Nor is a route of HTTP bound to a TCP entry point: only TCP
   routes are compared there.

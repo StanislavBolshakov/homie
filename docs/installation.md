@@ -1,8 +1,7 @@
 # Installation and configuration
 
 What HOMIE needs, how it is installed, what every key of its configuration
-means, and the example with Flux. The design is in
-[design](design/README.md).
+means, and the example with Flux. The design is in [design](design/README.md).
 
 ## Before you install
 
@@ -29,7 +28,7 @@ means, and the example with Flux. The design is in
   ([ADR 0002](adr/0002-disabled-providers-do-not-degrade.md)). The
   internal names need one DNS provider at least: without one the part is an
   error, `NotConfigured`.
-- **Nothing for an external publication yet.** There is no public DNS
+- **Nothing for an external publication.** The binary has no public DNS
   provider: `external.enabled: true` is an error, published as nothing, and
   says `ExternalUnavailable`.
 
@@ -43,17 +42,11 @@ kubectl apply -f deploy/examples/exposure.yaml
 kubectl get exposure
 ```
 
-```
-NAMESPACE   NAME   INTERNAL   EXTERNAL   READY
-git         git    Enabled    Disabled   True
-```
-
 The configuration is a ConfigMap named `homie` with the key `config.yaml`.
 Secrets are files, mounted where the configuration names them. What a value
-means is below; every key is in the example.
-
-A configuration that names a file that is not there, or that contradicts
-itself, stops the process with a message that says what is wrong.
+means is below; every key is in the example. A configuration that names a
+file that is not there, or that contradicts itself, stops the process with a
+message that says what is wrong.
 
 ## Configuration
 
@@ -91,14 +84,6 @@ rewritten. The site filters who reaches the port; HOMIE writes no firewall.
 
 Absent: the provider is off.
 
-```yaml
-coredns:
-  server: 192.0.2.53:1053
-  zones: [home.example.com]
-  tsig: { keyName: homie-key.example.com, secretFile: /secrets/tsig/tsig.key }
-  timeoutSeconds: 10
-```
-
 | Key | Default | Meaning |
 |---|---|---|
 | `server` | required | Where CoreDNS listens, over TCP: the address and the port of its server block |
@@ -132,15 +117,6 @@ them, until the next drift check puts them back.
 
 Absent: the provider is off.
 
-```yaml
-mikrotik:
-  url: https://192.0.2.1
-  usernameFile: /secrets/mikrotik/username
-  passwordFile: /secrets/mikrotik/password
-  caFile: /secrets/mikrotik/ca.crt     # optional
-  timeoutSeconds: 15
-```
-
 | Key | Default | Meaning |
 |---|---|---|
 | `url` | required | `https://` and the host of the router, with a port if it is not 443, and nothing else: no path, no query, no user. The scheme is read in any case; the host is a name, an IPv4 address or an IPv6 address in brackets; the port is a number from 1 to 65535. There is no option to skip the verification of its certificate |
@@ -160,7 +136,7 @@ condition reflects the object alone.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `resolver` | required | The DNS server the clients use: the check asks it for the hostname |
+| `resolver` | required | The DNS server the clients use: the check asks it for the hostname. An IPv6 address is quoted, to YAML an unquoted `[…]` is a list |
 | `port` | `443` | The port of the entry points. An HTTPS route of `spec.routes` has to be on it |
 | `caFiles` | `[]` | More CAs to trust, on top of the system store |
 | `insecureTLS` | `false` | On: the certificate of the entry point is not verified. This check only |
@@ -180,6 +156,22 @@ reports; it does not hold the DNS records back.
 A line is the level, the message and the fields of what happened, among
 them the namespace and name of the Exposure it concerns. A credential is
 never logged.
+
+### The rules of the start
+
+The configuration is read once, at the start, and is not reloaded: a change
+is a new pod. The controller refuses to start when the configuration is
+contradictory: equal entry points, a TLS part with none or several keys, a
+TCP port of `routes.tcp` that is 0, a TCP port or a TCP entry point listed
+twice, a TCP entry point that is an HTTPS entry point, a TCP port that is
+the port of the HTTPS entry points, a `clusterId` that is empty, holds `/`
+or is longer than 63 characters, a zero drift interval, a `concurrency` of
+0, a `dns.ttlSeconds` of 0, a port of the check, of its resolver or of the
+CoreDNS server that is 0, a timeout of 0, `caFiles` together with
+`insecureTLS`, a schedule of the check that spins or stalls, a
+`mikrotik.url` that carries a user, and a `mikrotik.url` that is not the
+origin of an `https://` address. A zone that is a suffix of another zone is
+refused at the start as well.
 
 ## GitOps with Flux
 

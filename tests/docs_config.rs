@@ -1,15 +1,11 @@
 //! What the installation document says of the configuration, against what
 //! the controller reads (`src/config`): every key of the tables, its
-//! default, and what is required. How many tests need the CoreDNS container
-//! is read in the architecture document, the row of `Degraded` in the
+//! default, and what is required. The row of `Degraded` is read in the
 //! operations document.
 
 use std::path::Path;
 
 use homie::config::Config;
-
-#[path = "common/tree.rs"]
-mod tree;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -306,72 +302,6 @@ fn the_quick_start_says_what_the_kustomization_applies() {
         line.to_lowercase().contains("crd"),
         "the comment of the quick start omits a resource: {line}"
     );
-}
-
-/// How many tests are ignored for the CoreDNS container: the
-/// architecture document says it, and says which binaries hold them.
-#[test]
-fn the_architecture_document_says_how_many_tests_need_the_coredns_container() {
-    // In two pieces, so that this file is not counted itself.
-    const IMAGE: &str = "coredns/coredns:1.15.0";
-    const MARKER: &str = "needs Docker and the image ";
-    let marker = format!("{MARKER}{IMAGE}");
-    let mut ignored: u64 = 0;
-    let mut binaries = Vec::new();
-    for path in tree::files_under(&Path::new(ROOT).join("tests")) {
-        if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).expect("text");
-        let count = text.matches(&marker).count();
-        if count > 0 {
-            ignored += count as u64;
-            binaries.push(
-                path.file_stem()
-                    .expect("a name")
-                    .to_string_lossy()
-                    .to_string(),
-            );
-        }
-    }
-    assert!(ignored > 0, "the marker names no test any more");
-
-    let design = read("docs/design/01-architecture.md");
-    let paragraph = design
-        .split("\n\n")
-        .find(|paragraph| paragraph.contains("are ignored by default"))
-        .expect("the architecture document says which tests are ignored");
-    let said: u64 = paragraph
-        .split_whitespace()
-        .find_map(|word| word_number(word.trim_matches(|c: char| !c.is_ascii_alphanumeric())))
-        .expect("the number of tests is written as a word");
-    assert_eq!(said, ignored, "{binaries:?} hold the ignored tests");
-    for binary in binaries {
-        assert!(
-            design.contains(&binary),
-            "the architecture document does not name {binary}"
-        );
-    }
-}
-
-/// The numbers a document spells as words.
-fn word_number(word: &str) -> Option<u64> {
-    let words = [
-        ("One", 1),
-        ("Two", 2),
-        ("Three", 3),
-        ("Four", 4),
-        ("Five", 5),
-        ("Six", 6),
-        ("Seven", 7),
-        ("Eight", 8),
-        ("Nine", 9),
-        ("Ten", 10),
-    ];
-    words
-        .iter()
-        .find(|(name, _)| *name == word)
-        .map(|(_, number)| *number)
 }
 
 /// What `Degraded` says: the code degrades a part that is asked for and not

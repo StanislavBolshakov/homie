@@ -136,8 +136,8 @@ the administrator's key. On the router, the comment is searchable. In
 CoreDNS, a zone transfer lists the zone; it needs `transfer` and a TSIG key
 allowed to transfer.
 
-Both are manual procedures with the administrator's credentials. HOMIE has
-no command for them in the MVP.
+Both are manual procedures with the administrator's credentials: HOMIE has
+no command for them.
 
 ## 7. Finalizers
 

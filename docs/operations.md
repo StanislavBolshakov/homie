@@ -13,7 +13,7 @@ kubectl get exposure git -n git -o jsonpath='{.status.conditions}'
 |---|---|
 | `InternalRouteReady`, `ExternalRouteReady` | The route is as desired, and answers over HTTPS. With `spec.routes`, every route does, each its own way, and `status.routes` says which and why |
 | `CoreDNSReady`, `MikroTikReady` | Every internal hostname that is the provider's to write has its records there. `NotApplicable`: none of the names is under a zone of the provider, and it counts for nothing |
-| `ExternalDNSReady` | The public records are in sync. There is no provider yet: `NotConfigured` |
+| `ExternalDNSReady` | The public records are in sync. No provider of them is in the binary: `NotConfigured` |
 | `Ready` | Every part that counts is ready: one the spec asks for, whose provider is not off, and that has a name to write. Its reason is the reason of the first part that is not |
 | `Degraded` | A part that counts is not ready because of a failure, a conflict, or a provider that is asked for and missing |
 
