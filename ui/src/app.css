@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --background: oklch(0.975 0.003 250);
+  --foreground: oklch(0.2 0.012 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.2 0.012 260);
+  --muted: oklch(0.94 0.004 250);
+  --muted-foreground: oklch(0.5 0.016 255);
+  --border: oklch(0.89 0.005 250);
+  --input: oklch(0.86 0.006 250);
+  --primary: oklch(0.55 0.18 268);
+  --primary-foreground: oklch(0.985 0.003 250);
+  --ready: oklch(0.46 0.11 160);
+  --degraded: oklch(0.47 0.16 26);
+  --pending: oklch(0.47 0.11 65);
+  --off: oklch(0.62 0.012 250);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.165 0.006 260);
+  --foreground: oklch(0.94 0.004 255);
+  --card: oklch(0.2 0.007 260);
+  --card-foreground: oklch(0.94 0.004 255);
+  --muted: oklch(0.255 0.008 260);
+  --muted-foreground: oklch(0.7 0.012 255);
+  --border: oklch(0.26 0.009 260);
+  --input: oklch(0.33 0.01 260);
+  --primary: oklch(0.7 0.14 268);
+  --primary-foreground: oklch(0.17 0.01 260);
+  --ready: oklch(0.74 0.15 160);
+  --degraded: oklch(0.7 0.18 26);
+  --pending: oklch(0.82 0.14 78);
+  --off: oklch(0.66 0.012 255);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-ready: var(--ready);
+  --color-degraded: var(--degraded);
+  --color-pending: var(--pending);
+  --color-off: var(--off);
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Inter,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono:
+    ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+body {
+  @apply bg-background text-foreground font-sans antialiased;
+  font-size: 14px;
+  line-height: 1.5rem;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--primary) 30%, transparent);
+}
+
+input[type='search']::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}

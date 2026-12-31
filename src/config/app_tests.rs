@@ -46,6 +46,7 @@ fn example() -> Config {
         dns: crate::config::DnsConfig::default(),
         coredns: None,
         mikrotik: None,
+        ui: None,
     }
 }
 
@@ -63,9 +64,28 @@ fn the_optional_parts_have_defaults() {
     assert!(example().readiness.is_none());
     assert!(example().coredns.is_none());
     assert!(example().mikrotik.is_none());
+    assert!(example().ui.is_none());
     assert_eq!(example().dns.ttl_seconds, 300);
     assert_eq!(example().log.level, crate::config::Level::Info);
     assert_eq!(example().log.format, crate::config::Format::Text);
+}
+
+#[test]
+fn the_ui_section_is_read_and_its_rules_are_the_rules_of_the_whole() {
+    let config = parse(&format!("{BASE}ui: {{ settings: true }}\n"));
+    assert_eq!(
+        config.ui,
+        Some(crate::config::UiConfig {
+            settings: true,
+            ..crate::config::UiConfig::default()
+        })
+    );
+    config.validate().expect("valid");
+    let refused = parse(&format!("{BASE}ui: {{ path: homie }}\n")).validate();
+    assert!(matches!(
+        refused,
+        Err(ConfigError::Ui(crate::config::UiError::BadPath(_)))
+    ));
 }
 
 #[test]

@@ -296,12 +296,60 @@ fn the_refusals_of_the_installation_document_are_the_ones_the_configuration_has(
     // The router is spoken to over the origin alone; there is no option
     // beside `https://`.
     refused("not the origin of an `https://` address");
+    // The web interface (src/config/ui.rs).
+    refused("a `ui.port` that is 0 or the port of the endpoints");
+    refused("a `ui.path` that is not `/` or a folder that ends with a slash");
 
     // A check the code does not have is not described as one it has.
     assert!(
         !section.contains("an external TLS resolver without an external entry point"),
         "no provider checks a resolver against the entry points"
     );
+}
+
+/// The web interface as its document writes it is the one the binary
+/// serves: the policy of the table is the one every answer carries
+/// (`src/ui/answer.rs`), and every path of the table of the API is served.
+#[test]
+fn the_web_interface_document_is_what_the_interface_answers() {
+    let page = read("docs/design/08-web-interface.md");
+
+    let headers = table(&section(&page, "## 4. What every answer carries"));
+    let policy = headers
+        .iter()
+        .find(|cells| cells[0] == "Content-Security-Policy")
+        .expect("the row of the policy");
+    assert_eq!(policy[1], homie::ui::answer::POLICY);
+    for (name, value) in [
+        ("Referrer-Policy", "no-referrer"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("X-Frame-Options", "DENY"),
+        ("Cache-Control", "no-cache"),
+    ] {
+        let row = headers
+            .iter()
+            .find(|cells| cells[0] == name)
+            .unwrap_or_else(|| panic!("{name}: a row of the table"));
+        assert_eq!(row[1], value);
+    }
+
+    let paths = table(&section(&page, "## 3. The API"));
+    assert_eq!(paths.len(), 4, "three paths under the header");
+    for path in &paths[1..] {
+        let asked = homie::ui::answer::ask("/", &format!("/{}", path[0]));
+        assert_ne!(
+            asked,
+            homie::ui::answer::Ask::Nothing,
+            "{} is served",
+            path[0]
+        );
+        assert_ne!(
+            asked,
+            homie::ui::answer::Ask::Moved,
+            "{} is served",
+            path[0]
+        );
+    }
 }
 
 /// Every relative link of the README and of the documents points at a file

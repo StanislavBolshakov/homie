@@ -60,6 +60,7 @@ use kube::runtime::reflector::ObjectRef;
 use kube::runtime::reflector::store::Writer;
 use kube::runtime::watcher;
 use kube::{Api, Client};
+use tokio::net::TcpListener;
 
 use crate::api::Exposure;
 use crate::config::Config;
@@ -79,6 +80,9 @@ pub enum RunError {
     /// The metrics, or the endpoints of the pod, cannot start.
     #[error(transparent)]
     Observability(#[from] crate::observability::StartError),
+    /// The web interface cannot listen on its port.
+    #[error(transparent)]
+    Ui(#[from] crate::ui::StartError),
 }
 
 /// Runs until the process is stopped: Ctrl+C, or the `SIGTERM` a pod receives
@@ -90,7 +94,11 @@ pub async fn run(config: Config, client: Client) -> Result<(), RunError> {
             _ = terminated() => {}
         }
     };
-    drive(config, client, crate::observability::ADDRESS, stopped).await
+    let ui = match &config.ui {
+        Some(ui) => Some(crate::ui::listen(ui.port).await?),
+        None => None,
+    };
+    run_with(config, client, ui, stopped).await
 }
 
 /// `SIGTERM`: what a pod receives when it is stopped.
@@ -114,16 +122,20 @@ pub async fn run_until(
     client: Client,
     shutdown: impl Future<Output = ()> + Send + Sync + 'static,
 ) -> Result<(), RunError> {
-    let endpoints = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-    drive(config, client, endpoints, shutdown).await
+    run_with(config, client, None, shutdown).await
 }
 
-async fn drive(
+/// Runs until `shutdown` resolves, for a test: the endpoints of the pod
+/// listen on a port of the loopback, and the web interface on `ui`, a
+/// listener the test bound. The reconciliations in flight finish, and the
+/// caches end with the signal.
+pub async fn run_with(
     config: Config,
     client: Client,
-    endpoints: SocketAddr,
+    ui: Option<TcpListener>,
     shutdown: impl Future<Output = ()> + Send + Sync + 'static,
 ) -> Result<(), RunError> {
+    let endpoints = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
     let routes = route::kube::api_resource();
     let tcp_routes = route::kube::tcp_api_resource();
     let prober = match &config.readiness {
@@ -148,6 +160,14 @@ async fn drive(
     // The endpoints of the pod, the metrics, and the readiness. The tasks
     // end with the runtime.
     crate::observability::start(client.clone(), exposures.clone(), &dns, endpoints).await?;
+    // The web interface, on the listener the caller bound. Its task ends
+    // with the runtime.
+    if let Some(listener) = ui {
+        crate::ui::start(
+            crate::ui::Site::new(config.clone(), exposures.clone(), emitter.ring()),
+            listener,
+        );
+    }
     let route_writer = Writer::<DynamicObject>::new(routes.clone());
     let tcp_route_writer = Writer::<DynamicObject>::new(tcp_routes.clone());
     let ctx = Arc::new(Context::new(

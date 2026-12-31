@@ -24,7 +24,8 @@ thiserror = { version = "=2.0.24", default-features = false, features = ["std"] 
 tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 
 tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-# `server` serves the endpoints of the pod: liveness, readiness, metrics.
+# `server` serves the endpoints of the pod (liveness, readiness, metrics)
+# and the pages of the web interface with their API.
 hyper = { version = "=1.13.1", default-features = false, features = ["client", "http1", "server"] }
 hyper-util = { version = "=0.1.22", default-features = false, features = ["tokio"] }
 http-body-util = "=0.1.5"

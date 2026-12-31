@@ -13,6 +13,7 @@ the active check of a route
 | [05-security.md](05-security.md) | Security model: trust boundaries, RBAC, secrets, TLS and TSIG, RouterOS rights |
 | [06-readiness.md](06-readiness.md) | The active check of a route: stages, reasons, schedule, limits |
 | [07-dns-providers.md](07-dns-providers.md) | The planner of DNS records, and the CoreDNS and MikroTik clients |
+| [08-web-interface.md](08-web-interface.md) | The web interface: its listener, the pages built into the binary, the API the pages read, what every answer carries |
 | [ADR 0001](../adr/0001-a-model-of-its-own-and-ingressroute.md) | A model of its own, rendered as `IngressRoute` of Traefik; why there is an active check |
 | [ADR 0002](../adr/0002-disabled-providers-do-not-degrade.md) | A provider that is off in the configuration counts for neither `Ready` nor `Degraded`; what stays an error |
 | [ADR 0003](../adr/0003-the-check-runs-after-the-records.md) | The active check runs after the records: a new Exposure is `Ready` on its first pass |
@@ -21,4 +22,4 @@ the active check of a route
 | [ADR 0006](../adr/0006-the-crypto-provider-is-aws-lc-rs.md) | The crypto provider is `aws-lc-rs`: the key exchange of the check begins with the post-quantum group `X25519MLKEM768`; `ring` is not in the graph |
 | [ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md) | An Exposure may name several addresses: a record for each, of both families; `spec.address` stays, and the target fields are exclusive |
 | [ADR 0008](../adr/0008-an-exposure-may-list-several-routes.md) | An Exposure may list several routes, HTTPS and TCP, each behind its own Service: one object per route, a TCP port claimed as a hostname is, the records written once, a check per route |
-| [ADR 0009](../adr/0009-the-web-interface-reads-alone-with-no-way-in-of-its-own.md) | Proposed: a web interface that reads the caches and writes nothing, on under a flag in the environment, with no way in of its own; the pages carried in the binary on a listener and under a path of the site's choosing; a budget of memory |
+| [ADR 0009](../adr/0009-the-web-interface-reads-alone-with-no-way-in-of-its-own.md) | A web interface that reads the store and the events of the controller and writes nothing, on with a section of the configuration, with no way in of its own; the pages carried in the binary on a listener and under a path of the site's choosing; a budget of memory |

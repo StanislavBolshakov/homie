@@ -4,14 +4,20 @@
 //!
 //! Which events a change of the status asks for is pure. Writing them is
 //! best effort: an event that cannot be written is logged, and a pass never
-//! fails for it.
+//! fails for it. Every event asked for is kept in a [`Ring`] of the last
+//! ones, for a reader of the process.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use k8s_openapi::api::core::v1::ObjectReference;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use kube::runtime::events::{Event, EventType, Recorder, Reporter};
 use kube::{Resource, ResourceExt};
 
 use crate::api::conditions::reason;
 use crate::api::{Exposure, ExposureStatus};
+use crate::controller::status;
 
 /// Every requested part became ready.
 pub const PUBLISHED: &str = "Published";
@@ -22,6 +28,9 @@ pub const PROVIDER_FAILED: &str = "ProviderFailed";
 
 /// The failures in a row at which `ProviderFailed` is written, once.
 pub const KEPT_FAILING: u32 = 3;
+
+/// How many events the ring holds.
+pub const RING: usize = 200;
 
 /// The note of an event may be 1024 bytes long, and the API server counts
 /// bytes. The cut is on a character boundary.
@@ -114,17 +123,77 @@ pub fn transitions(previous: Option<&ExposureStatus>, next: &ExposureStatus) -> 
     changes
 }
 
-/// Writes the events of an Exposure. Off: nothing is written, and nothing
-/// is collected anywhere.
+/// One event of the ring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Counted from 1 over the run: no two events share it.
+    pub id: u64,
+    /// When it was written.
+    pub at: Time,
+    /// Normal or Warning.
+    pub kind: EventType,
+    /// The reason.
+    pub reason: String,
+    /// The note, as it was written.
+    pub note: String,
+    /// `namespace/name` of the Exposure.
+    pub object: String,
+}
+
+#[derive(Default)]
+struct Held {
+    /// The number of the next event.
+    next: u64,
+    /// The newest first.
+    entries: VecDeque<Entry>,
+}
+
+/// The last [`RING`] events written, the newest first. Every clone shares
+/// the entries.
+#[derive(Clone, Default)]
+pub struct Ring(Arc<Mutex<Held>>);
+
+impl Ring {
+    /// The events, the newest first.
+    pub fn entries(&self) -> Vec<Entry> {
+        lock(&self.0).entries.iter().cloned().collect()
+    }
+
+    fn write(&self, kind: EventType, reason: &str, note: &str, object: String) {
+        let mut held = lock(&self.0);
+        held.next += 1;
+        let id = held.next;
+        held.entries.push_front(Entry {
+            id,
+            at: status::now(),
+            kind,
+            reason: reason.to_owned(),
+            note: note.to_owned(),
+            object,
+        });
+        held.entries.truncate(RING);
+    }
+}
+
+fn lock(ring: &Mutex<Held>) -> MutexGuard<'_, Held> {
+    ring.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Writes the events of an Exposure, and keeps them in a ring. Off: nothing
+/// is written, and nothing is collected anywhere.
 #[derive(Clone)]
 pub struct Emitter {
     recorder: Option<Recorder>,
+    ring: Ring,
 }
 
 impl Emitter {
     /// An emitter that writes nothing.
     pub fn off() -> Self {
-        Self { recorder: None }
+        Self {
+            recorder: None,
+            ring: Ring::default(),
+        }
     }
 
     /// An emitter for the controller `homie`, on the pod `instance` when
@@ -138,12 +207,18 @@ impl Emitter {
                     instance,
                 },
             )),
+            ring: Ring::default(),
         }
     }
 
     /// Whether events are written.
     pub fn is_on(&self) -> bool {
         self.recorder.is_some()
+    }
+
+    /// The ring of what was written.
+    pub fn ring(&self) -> Ring {
+        self.ring.clone()
     }
 
     /// An event of what went right.
@@ -166,6 +241,17 @@ impl Emitter {
         let Some(recorder) = &self.recorder else {
             return;
         };
+        let note = clipped(&note.into());
+        self.ring.write(
+            kind,
+            reason,
+            &note,
+            format!(
+                "{}/{}",
+                exposure.namespace().unwrap_or_default(),
+                exposure.name_any()
+            ),
+        );
         let reference = ObjectReference {
             api_version: Some(Exposure::api_version(&()).to_string()),
             kind: Some("Exposure".to_owned()),
@@ -177,7 +263,7 @@ impl Emitter {
         let event = Event {
             type_: kind,
             reason: reason.to_owned(),
-            note: Some(clipped(&note.into())),
+            note: Some(note),
             action: "Reconcile".to_owned(),
             secondary: None,
         };

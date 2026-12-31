@@ -57,3 +57,8 @@ data:
     log:
       level: info                  # error, warn, info, debug or trace
       format: text                 # text, or json
+
+    # ui:                          # the web interface: off while these lines are commented out
+    #   port: 8081                 # plain HTTP, on every address of the pod
+    #   path: /                    # or a folder, as /homie/: it ends with a slash
+    #   settings: false            # on: the page of the configuration is served too

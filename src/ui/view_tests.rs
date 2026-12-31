@@ -1,0 +1,400 @@
+use std::sync::Arc;
+
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
+use k8s_openapi::jiff::Timestamp;
+use kube::Resource;
+use kube::runtime::reflector::store::Writer;
+use kube::runtime::watcher::Event;
+
+use crate::api::conditions::reason;
+use crate::api::{
+    Exposure, ExposureSpec, ExposureStatus, Protocol, Publication, PublishedName, RouteStatus,
+    ServiceRef, SpecAddress, SpecHostname, SpecRoute,
+};
+use crate::config::Config;
+use crate::model::Hostname;
+use crate::ui::view;
+
+const PLAIN: &str = "{ entryPoints: { internal: private, external: public } }";
+
+fn parsed(routes: &str, more: &str) -> Config {
+    serde_saphyr::from_str(&format!(
+        "clusterId: home-1\ninternalVip: 192.0.2.10\nroutes: {routes}\n{more}"
+    ))
+    .expect("the configuration parses")
+}
+
+fn publication(hostnames: &[&str]) -> Publication {
+    Publication {
+        enabled: !hostnames.is_empty(),
+        hostnames: hostnames
+            .iter()
+            .map(|hostname| SpecHostname::new(*hostname))
+            .collect(),
+    }
+}
+
+fn time(seconds: i64) -> Time {
+    Time(Timestamp::from_second(seconds).expect("a timestamp"))
+}
+
+fn condition(kind: &str, status: &str, reason: &str, message: &str, since: i64) -> Condition {
+    Condition {
+        type_: kind.to_owned(),
+        status: status.to_owned(),
+        reason: reason.to_owned(),
+        message: message.to_owned(),
+        last_transition_time: time(since),
+        observed_generation: None,
+    }
+}
+
+/// The Exposure of a Service `forgejo` on 3000, in `tools`, created at
+/// 2023-11-14T22:13:20Z, of generation 3.
+fn exposure(internal: &[&str], external: &[&str]) -> Exposure {
+    let mut exposure = Exposure::new(
+        "git",
+        ExposureSpec {
+            service_ref: Some(ServiceRef {
+                name: "forgejo".to_owned(),
+                port: 3000,
+            }),
+            address: None,
+            addresses: None,
+            routes: None,
+            internal: publication(internal),
+            external: publication(external),
+        },
+    );
+    let meta = exposure.meta_mut();
+    meta.namespace = Some("tools".to_owned());
+    meta.generation = Some(3);
+    meta.creation_timestamp = Some(time(1_700_000_000));
+    exposure
+}
+
+#[test]
+fn an_exposure_with_no_status_is_shown_with_its_spec_and_nothing_known() {
+    let shown = view::exposure(&parsed(PLAIN, ""), &exposure(&["git.example.com"], &[]));
+    assert_eq!(
+        (shown.namespace.as_str(), shown.name.as_str()),
+        ("tools", "git")
+    );
+    assert_eq!((shown.generation, shown.observed), (3, 0));
+    assert_eq!(shown.created, "2023-11-14T22:13:20Z");
+    assert!(matches!(
+        &shown.target,
+        view::TargetView::Service { service, port } if service.as_str() == "forgejo" && *port == 3000
+    ));
+    assert!(shown.conditions.is_empty());
+    assert!(shown.records.is_empty());
+
+    // The spec as the object carries it: a field that is absent stays absent.
+    assert_eq!(shown.spec["serviceRef"]["name"], "forgejo");
+    assert_eq!(shown.spec["internal"]["enabled"], true);
+    assert_eq!(
+        shown.spec["internal"]["hostnames"],
+        serde_json::json!(["git.example.com"])
+    );
+    for absent in ["address", "addresses", "routes"] {
+        assert!(shown.spec.get(absent).is_none(), "{absent}: {}", shown.spec);
+    }
+
+    // The route of the Service, on the port of the HTTPS entry points: known
+    // by no status, it is pending.
+    assert_eq!(shown.routes.len(), 1);
+    let route = &shown.routes[0];
+    assert_eq!(route.name, "");
+    assert_eq!(route.protocol, "HTTPS");
+    assert_eq!(route.port, 443);
+    assert_eq!(route.service, "forgejo");
+    assert_eq!(route.service_port, 3000);
+    assert_eq!(route.hostnames, ["git.example.com"]);
+    assert_eq!(route.scopes, ["internal"]);
+    assert_eq!(
+        (route.state, route.reason.as_str(), route.since.as_str()),
+        ("pending", "", "")
+    );
+}
+
+#[test]
+fn the_routes_of_a_service_follow_its_publications_the_tcp_ports_and_the_conditions() {
+    let config = parsed(
+        "{ entryPoints: { internal: private, external: public }, tcp: { internal: [{ port: 22, entryPoint: ssh }] } }",
+        "readiness: { resolver: 192.0.2.53:53, port: 8443 }\n",
+    );
+    let mut exposure = exposure(&["git.example.com"], &["git.example.net"]);
+    exposure.status = Some(ExposureStatus {
+        observed_generation: Some(3),
+        conditions: vec![
+            condition(
+                "InternalRouteReady",
+                "True",
+                reason::SERVED,
+                "the route answers",
+                1_700_000_100,
+            ),
+            condition(
+                "ExternalRouteReady",
+                "False",
+                reason::EXTERNAL_UNAVAILABLE,
+                "no public DNS provider",
+                1_700_000_200,
+            ),
+        ],
+        ..ExposureStatus::default()
+    });
+    let shown = view::exposure(&config, &exposure);
+    assert_eq!(shown.observed, 3);
+    assert_eq!(shown.routes.len(), 2);
+
+    // One HTTPS route for both publications: the one not delivered says why,
+    // and since when.
+    let https = &shown.routes[0];
+    assert_eq!(https.protocol, "HTTPS");
+    assert_eq!(https.port, 8443);
+    assert_eq!(https.hostnames, ["git.example.com", "git.example.net"]);
+    assert_eq!(https.scopes, ["internal", "external"]);
+    assert_eq!(https.state, "degraded");
+    assert_eq!(https.reason, reason::EXTERNAL_UNAVAILABLE);
+    assert_eq!(https.message, "no public DNS provider");
+    assert_eq!(https.since, "2023-11-14T22:16:40Z");
+
+    // A TCP route per port of a publication, on the state of that publication.
+    let tcp = &shown.routes[1];
+    assert_eq!(tcp.protocol, "TCP");
+    assert_eq!(tcp.port, 22);
+    assert_eq!(tcp.scopes, ["internal"]);
+    assert_eq!(tcp.hostnames, ["git.example.com"]);
+    assert_eq!(tcp.state, "ready");
+    assert_eq!(tcp.since, "2023-11-14T22:15:00Z");
+
+    // The conditions, each with the time of its last change.
+    assert_eq!(shown.conditions.len(), 2);
+    assert_eq!(shown.conditions[0].kind, "InternalRouteReady");
+    assert_eq!(shown.conditions[0].status, "True");
+    assert_eq!(shown.conditions[0].since, "2023-11-14T22:15:00Z");
+    assert_eq!(shown.conditions[1].since, "2023-11-14T22:16:40Z");
+}
+
+#[test]
+fn the_routes_of_spec_routes_come_from_the_lines_of_the_status() {
+    let config = parsed(PLAIN, "");
+    let mut exposure = Exposure::new(
+        "git",
+        ExposureSpec {
+            service_ref: None,
+            address: None,
+            addresses: None,
+            routes: Some(vec![
+                SpecRoute {
+                    name: "web".to_owned(),
+                    protocol: Protocol::Https,
+                    port: 443,
+                    service_ref: ServiceRef {
+                        name: "forgejo".to_owned(),
+                        port: 3000,
+                    },
+                },
+                SpecRoute {
+                    name: "ssh".to_owned(),
+                    protocol: Protocol::Tcp,
+                    port: 22,
+                    service_ref: ServiceRef {
+                        name: "forgejo-ssh".to_owned(),
+                        port: 22,
+                    },
+                },
+                SpecRoute {
+                    name: "new".to_owned(),
+                    protocol: Protocol::Tcp,
+                    port: 2222,
+                    service_ref: ServiceRef {
+                        name: "forgejo-new".to_owned(),
+                        port: 2222,
+                    },
+                },
+            ]),
+            internal: publication(&["git.example.com"]),
+            external: publication(&[]),
+        },
+    );
+    exposure.status = Some(ExposureStatus {
+        routes: vec![
+            RouteStatus {
+                name: "web".to_owned(),
+                protocol: Protocol::Https,
+                port: 443,
+                ready: true,
+                reason: reason::SERVED.to_owned(),
+                message: "the route answers".to_owned(),
+            },
+            RouteStatus {
+                name: "ssh".to_owned(),
+                protocol: Protocol::Tcp,
+                port: 22,
+                ready: false,
+                reason: reason::SERVICE_NOT_FOUND.to_owned(),
+                message: "Service tools/forgejo-ssh not found".to_owned(),
+            },
+        ],
+        ..ExposureStatus::default()
+    });
+    let shown = view::exposure(&config, &exposure);
+    assert!(matches!(
+        shown.target,
+        view::TargetView::Routes { routes: 3 }
+    ));
+    let listed = shown
+        .routes
+        .iter()
+        .map(|route| {
+            (
+                route.name.as_str(),
+                route.protocol,
+                route.port,
+                route.service.as_str(),
+                route.service_port,
+                route.state,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        [
+            ("web", "HTTPS", 443, "forgejo", 3000, "ready"),
+            ("ssh", "TCP", 22, "forgejo-ssh", 22, "degraded"),
+            ("new", "TCP", 2222, "forgejo-new", 2222, "pending"),
+        ]
+    );
+    assert_eq!(shown.routes[1].reason, reason::SERVICE_NOT_FOUND);
+    assert_eq!(
+        shown.routes[1].message,
+        "Service tools/forgejo-ssh not found"
+    );
+    assert_eq!(shown.routes[0].scopes, ["internal"]);
+    assert_eq!(shown.routes[0].hostnames, ["git.example.com"]);
+}
+
+#[test]
+fn the_records_follow_the_published_names_the_zones_and_the_providers() {
+    let config = parsed(
+        PLAIN,
+        "coredns: { server: 192.0.2.53:1053, zones: [home.example.com], tsig: { keyName: homie-key.example.com, secretFile: /secrets/coredns/tsig.key } }\nmikrotik: { url: https://192.0.2.1, usernameFile: /secrets/mikrotik/username, passwordFile: /secrets/mikrotik/password }\n",
+    );
+    let mut nas = Exposure::new(
+        "nas",
+        ExposureSpec {
+            service_ref: None,
+            address: None,
+            addresses: Some(vec![
+                SpecAddress::new("192.0.2.40"),
+                SpecAddress::new("2001:db8::40"),
+            ]),
+            routes: None,
+            internal: publication(&["nas.example.com"]),
+            external: publication(&[]),
+        },
+    );
+    nas.status = Some(ExposureStatus {
+        published: vec![
+            PublishedName::internal(&Hostname::parse("nas.home.example.com").expect("a hostname")),
+            PublishedName {
+                scope: "Internal".to_owned(),
+                hostname: "nas.example.net".to_owned(),
+            },
+        ],
+        ..ExposureStatus::default()
+    });
+    let shown = view::exposure(&config, &nas);
+    let records = shown
+        .records
+        .iter()
+        .map(|record| {
+            (
+                record.provider,
+                record.name.as_str(),
+                record.kind,
+                record.ttl,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        records,
+        [
+            ("CoreDNS", "nas.home.example.com", "A", 300),
+            ("CoreDNS", "nas.home.example.com", "AAAA", 300),
+            ("MikroTik", "nas.home.example.com", "A", 300),
+            ("MikroTik", "nas.home.example.com", "AAAA", 300),
+            ("MikroTik", "nas.example.net", "A", 300),
+            ("MikroTik", "nas.example.net", "AAAA", 300),
+        ]
+    );
+    assert!(matches!(
+        shown.target,
+        view::TargetView::Addresses { ref addresses } if addresses.as_slice() == ["192.0.2.40", "2001:db8::40"]
+    ));
+    assert!(shown.routes.is_empty());
+
+    // A Service has one A record, to the internal VIP, with the TTL of the
+    // configuration; a provider that is off has none.
+    let config = parsed(
+        PLAIN,
+        "dns: { ttlSeconds: 60 }\ncoredns: { server: 192.0.2.53:1053, zones: [example.com], tsig: { keyName: homie-key.example.com, secretFile: /secrets/coredns/tsig.key } }\n",
+    );
+    let mut git = exposure(&["git.example.com"], &[]);
+    git.status = Some(ExposureStatus {
+        published: vec![PublishedName::internal(
+            &Hostname::parse("git.example.com").expect("a hostname"),
+        )],
+        ..ExposureStatus::default()
+    });
+    let shown = view::exposure(&config, &git);
+    let records = shown
+        .records
+        .iter()
+        .map(|record| {
+            (
+                record.provider,
+                record.name.as_str(),
+                record.kind,
+                record.ttl,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(records, [("CoreDNS", "git.example.com", "A", 60)]);
+    assert!(view::exposure(&parsed(PLAIN, ""), &git).records.is_empty());
+}
+
+#[test]
+fn the_state_lists_the_exposures_by_namespace_and_name_and_says_whether_the_settings_are_served() {
+    let config = parsed(PLAIN, "ui: { settings: true }\n");
+    let mut writer = Writer::<Exposure>::new(());
+    for (name, namespace) in [("zeta", "alpha"), ("alpha", "beta"), ("mid", "alpha")] {
+        let mut object = exposure(&["git.example.com"], &[]);
+        object.meta_mut().name = Some(name.to_owned());
+        object.meta_mut().namespace = Some(namespace.to_owned());
+        writer.apply_watcher_event(&Event::Apply(object));
+    }
+    let store = writer.as_reader();
+    let state = view::state(&config, &store.state());
+    let listed = state
+        .exposures
+        .iter()
+        .map(|shown| (shown.namespace.as_str(), shown.name.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        [("alpha", "mid"), ("alpha", "zeta"), ("beta", "alpha")]
+    );
+    assert!(state.settings);
+    let bare: Vec<Arc<Exposure>> = Vec::new();
+    assert!(!view::state(&parsed(PLAIN, "ui: {}\n"), &bare).settings);
+    assert!(view::state(&parsed(PLAIN, ""), &bare).exposures.is_empty());
+}
+
+#[test]
+fn a_time_is_written_as_the_api_writes_it_and_nothing_is_empty() {
+    assert_eq!(view::stamp(Some(&time(1))), "1970-01-01T00:00:01Z");
+    assert_eq!(view::stamp(None), "");
+}

@@ -9,6 +9,7 @@ pub mod log;
 pub mod mikrotik;
 pub mod readiness;
 pub mod routes;
+pub mod ui;
 
 #[cfg(test)]
 mod app_tests;
@@ -37,6 +38,9 @@ mod routes_tests;
 #[cfg(test)]
 mod tcp_tests;
 
+#[cfg(test)]
+mod ui_tests;
+
 pub use app::{Config, ConfigError, MAX_CLUSTER_ID};
 pub use coredns::{CoreDnsConfig, CoreDnsError, TsigConfig, Zone};
 pub use dns::{DnsConfig, DnsError};
@@ -47,3 +51,4 @@ pub use readiness::{DEFAULT_PORT, ReadinessConfig, ReadinessError, Schedule, Tim
 pub use routes::{
     EntryPoints, Renderer, RoutesConfig, RoutesError, TcpConfig, TcpPort, TlsConfig, TlsMode,
 };
+pub use ui::{UiConfig, UiError};

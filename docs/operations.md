@@ -1,7 +1,7 @@
 # Operation
 
 What HOMIE reports: the status of an `Exposure` and its events, the
-endpoints of the pod and its metrics.
+endpoints of the pod and its metrics, and its web interface.
 
 ## Status and events
 
@@ -60,4 +60,21 @@ Service for it: through the API server, or a scrape annotation of the site.
 | `homie_drift_detections_total` | counter | `provider` |
 
 Labels come from fixed sets: no name, namespace or hostname is a label.
+
+## Web interface
+
+With a `ui` section in the configuration
+([Installation](installation.md)), HOMIE serves the interface on `ui.port`
+of the pod, under `ui.path`: every Exposure as its status tells it, with
+its routes, its conditions and its records; the last 200 events; and with
+`ui.settings`, the configuration as the process read it.
+
+```sh
+kubectl port-forward -n homie-system deploy/homie 8081:8081
+```
+
+Then open `http://127.0.0.1:8081/`. The interface writes nothing, and
+whoever reaches the port reads everything: a site that reaches it from
+elsewhere publishes the port through its own edge, which decides who may.
+What every answer carries: [08](design/08-web-interface.md).
 

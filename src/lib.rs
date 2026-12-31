@@ -17,6 +17,10 @@
 //!   that runs it.
 //! - [`observability`]: what the process says about itself: logs, metrics,
 //!   the endpoints of the pod.
+//! - [`http`]: a listener of HTTP connections, shared by the endpoints of the
+//!   pod and by the web interface.
+//! - [`ui`]: the web interface: the pages built into the binary, and the API
+//!   the pages read.
 
 #![forbid(unsafe_code)]
 
@@ -24,12 +28,14 @@ pub mod api;
 pub mod config;
 pub mod controller;
 pub mod crypto;
+pub mod http;
 pub mod model;
 pub mod observability;
 pub mod planner;
 pub mod providers;
 pub mod readiness;
 pub mod renderer;
+pub mod ui;
 
 #[cfg(test)]
 mod crypto_tests;

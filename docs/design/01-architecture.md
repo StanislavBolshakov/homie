@@ -2,8 +2,7 @@
 
 HOMIE is one Rust binary in one pod that turns `Exposure` objects into routes
 and DNS records, or into records alone when the Exposure names addresses
-instead of a Service
-([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md),
+instead of a Service ([ADR 0005](../adr/0005-an-exposure-may-name-an-address.md),
 [ADR 0007](../adr/0007-an-exposure-may-name-several-addresses.md)). An
 Exposure may list several routes, HTTPS and TCP, each behind its own Service
 ([ADR 0008](../adr/0008-an-exposure-may-list-several-routes.md)). It owns no
@@ -22,7 +21,7 @@ renderer, and the active check of a route makes up for the status the
 | | |
 |---|---|
 | Inputs | `Exposure` objects, the controller configuration (ConfigMap), secrets (Secrets, mounted as files) |
-| Outputs | Route objects through the Kubernetes API (`IngressRoute` and `IngressRouteTCP` of Traefik), DNS records through RFC 2136 (CoreDNS) and REST (MikroTik), status, events, metrics |
+| Outputs | Route objects through the Kubernetes API (`IngressRoute` and `IngressRouteTCP` of Traefik), DNS records through RFC 2136 (CoreDNS) and REST (MikroTik), status, events, metrics, and the pages and the API of the web interface |
 | Checks | DNS queries to the resolver the clients use, TLS connections to the entry point, and for a TCP route a connection to its port and a read of the EndpointSlices of its Service: the active check of a route, [06](06-readiness.md) |
 
 Flux owns the CRD, the deployment, RBAC, the configuration, the secrets and
@@ -41,6 +40,7 @@ the `Exposure` objects. HOMIE owns only what it derives from them.
 | `providers` | I/O for one external system each: the routes ([03](03-providers.md)), CoreDNS and MikroTik ([07](07-dns-providers.md)) |
 | `controller` | The kube controller: queue, order of steps, finalizer, status, events |
 | `observability` | Log subscriber, metrics, health endpoints |
+| `ui` | The web interface: the pages built into the binary and the API the pages read, from the store and the ring of the controller, [08](08-web-interface.md) |
 | `crypto` | The one crypto provider of the binary |
 
 Decision-making never does I/O. A provider reads the world (`observe`), a
@@ -187,7 +187,8 @@ the external route.
 
 - **Endpoints**, plain HTTP on port 8080 of the pod, with no Service of their
   own: `/livez`, `/readyz` and `/metrics`, listed in
-  [the operations](../operations.md). `/readyz` is `503` until the first
+  [the operations](../operations.md); the web interface has a listener of
+  its own ([08](08-web-interface.md)). `/readyz` is `503` until the first
   list of Exposures succeeded; HOMIE lists again every 5 s until it does.
 - **Logs** are structured (`tracing`), text or JSON, at a level of the
   configuration. `error`: a pass that failed, with the namespace and name of

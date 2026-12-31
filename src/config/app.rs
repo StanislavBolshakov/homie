@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::config::{
     CoreDnsConfig, CoreDnsError, DnsConfig, DnsError, LogConfig, MikroTikConfig, MikroTikError,
-    ReadinessConfig, ReadinessError, RoutesConfig, RoutesError,
+    ReadinessConfig, ReadinessError, RoutesConfig, RoutesError, UiConfig, UiError,
 };
 
 /// How long `clusterId` may be. Every marker of every record carries it, and
@@ -51,6 +51,9 @@ pub struct Config {
     /// The records on the router. Absent: the provider is off.
     #[serde(default)]
     pub mikrotik: Option<MikroTikConfig>,
+    /// The web interface. Absent: off, and nothing of it runs.
+    #[serde(default)]
+    pub ui: Option<UiConfig>,
 }
 
 fn default_drift_interval() -> u64 {
@@ -103,6 +106,9 @@ pub enum ConfigError {
     /// The `mikrotik` section contradicts itself.
     #[error("{0}")]
     MikroTik(#[source] MikroTikError),
+    /// The `ui` section contradicts itself.
+    #[error("{0}")]
+    Ui(#[source] UiError),
 }
 
 impl Config {
@@ -153,6 +159,9 @@ impl Config {
         }
         if let Some(mikrotik) = &self.mikrotik {
             mikrotik.validate().map_err(ConfigError::MikroTik)?;
+        }
+        if let Some(ui) = &self.ui {
+            ui.validate().map_err(ConfigError::Ui)?;
         }
         Ok(())
     }

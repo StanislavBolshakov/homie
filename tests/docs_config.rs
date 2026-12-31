@@ -225,6 +225,25 @@ fn the_defaults_of_the_providers_are_the_ones_of_the_code() {
     assert_eq!(cell(&mikrotik, "timeoutSeconds", 1), "15");
 }
 
+#[test]
+fn the_defaults_of_the_ui_table_are_the_ones_of_the_code() {
+    let rows = keyed(&installation(), "### `ui`");
+    // Every key of the table has a default, and the defaults are the ones of
+    // the code. Without the section the interface is off.
+    let section: homie::config::UiConfig =
+        serde_saphyr::from_str("{}").expect("every key defaults");
+    assert_eq!(cell(&rows, "port", 1), "8081");
+    assert_eq!(section.port, 8081);
+    assert_eq!(cell(&rows, "path", 1), "/");
+    assert_eq!(section.path, "/");
+    assert_eq!(cell(&rows, "settings", 1), "false");
+    assert!(!section.settings);
+    let config: Config =
+        serde_saphyr::from_str(&minimal()).expect("the required keys alone are read");
+    assert!(config.ui.is_none());
+    assert_eq!(rows.len(), 4, "three keys under the header");
+}
+
 /// The keys of a section the table calls required, one left out at a time:
 /// the code must refuse the section.
 #[test]

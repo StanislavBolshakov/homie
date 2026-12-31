@@ -38,6 +38,7 @@ pub fn announce(config: &Config) {
         coredns = config.coredns.is_some(),
         mikrotik = config.mikrotik.is_some(),
         readiness = config.readiness.is_some(),
+        ui = config.ui.is_some(),
         version = env!("CARGO_PKG_VERSION"),
         "homie starts"
     );

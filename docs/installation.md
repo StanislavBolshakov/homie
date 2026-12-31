@@ -157,6 +157,22 @@ A line is the level, the message and the fields of what happened, among
 them the namespace and name of the Exposure it concerns. A credential is
 never logged.
 
+### `ui`
+
+The web interface. Absent: off, and nothing of it runs.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `port` | `8081` | The port of the listener: plain HTTP, on every address of the pod |
+| `path` | `/` | The folder the pages are served from, ending with a slash |
+| `settings` | `false` | On: the page of the configuration is served too, every key as the process read it, a secret as its file and `set` |
+
+The interface shows every Exposure with its routes, its conditions and its
+records, and the last 200 events. It writes nothing, and whoever reaches
+the port reads everything: the site decides who does. How it is reached:
+[Operation](operations.md). What it serves:
+[08](design/08-web-interface.md).
+
 ### The rules of the start
 
 The configuration is read once, at the start, and is not reloaded: a change
@@ -171,7 +187,9 @@ CoreDNS server that is 0, a timeout of 0, `caFiles` together with
 `insecureTLS`, a schedule of the check that spins or stalls, a
 `mikrotik.url` that carries a user, and a `mikrotik.url` that is not the
 origin of an `https://` address. A zone that is a suffix of another zone is
-refused at the start as well.
+refused at the start as well, and so are a `ui.port` that is 0 or the port
+of the endpoints, and a `ui.path` that is not `/` or a folder that ends
+with a slash.
 
 ## GitOps with Flux
 

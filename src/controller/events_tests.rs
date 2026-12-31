@@ -155,9 +155,9 @@ fn the_same_warning_turning_on_two_conditions_at_once_is_written_twice() {
     );
 }
 
-#[tokio::test]
-async fn an_emitter_that_is_off_writes_nothing_and_one_that_is_on_is_ready() {
-    let exposure = Exposure::new(
+/// The Exposure `git/git`: `forgejo` on 3000, published inside.
+fn exposure() -> Exposure {
+    let mut exposure = Exposure::new(
         "git",
         ExposureSpec {
             service_ref: Some(ServiceRef {
@@ -177,17 +177,81 @@ async fn an_emitter_that_is_off_writes_nothing_and_one_that_is_on_is_ready() {
             },
         },
     );
+    exposure.metadata.namespace = Some("git".to_owned());
+    exposure
+}
+
+#[tokio::test]
+async fn an_emitter_that_is_off_writes_nothing_and_one_that_is_on_is_ready() {
+    let exposure = exposure();
     let off = events::Emitter::off();
     assert!(!off.is_on());
     off.warning(&exposure, PROVIDER_FAILED, "nothing").await;
     off.normal(&exposure, UNPUBLISHED, "nothing").await;
     off.normal(&exposure, PUBLISHED, "nothing").await;
+    assert!(off.ring().entries().is_empty());
 
     let client = kube::Client::try_from(kube::Config::new(
         "http://127.0.0.1:9".parse().expect("an address"),
     ))
     .expect("a client");
     assert!(events::Emitter::new(client, Some("homie-abc".to_owned())).is_on());
+}
+
+/// An emitter whose server is not there: every event fails to be written
+/// and is logged, and the ring holds it all the same.
+fn emitter() -> (events::Emitter, Exposure) {
+    let client = kube::Client::try_from(kube::Config::new(
+        "http://127.0.0.1:9".parse().expect("an address"),
+    ))
+    .expect("a client");
+    (events::Emitter::new(client, None), exposure())
+}
+
+#[tokio::test]
+async fn the_ring_keeps_the_last_two_hundred_events_the_newest_first() {
+    let (emitter, exposure) = emitter();
+    for written in 1..=events::RING as u64 + 5 {
+        emitter
+            .normal(&exposure, PUBLISHED, format!("note {written}"))
+            .await;
+    }
+    emitter
+        .warning(&exposure, PROVIDER_FAILED, "the last one")
+        .await;
+    let entries = emitter.ring().entries();
+    assert_eq!(entries.len(), events::RING);
+    assert_eq!(entries[0].id, events::RING as u64 + 6);
+    assert_eq!(entries[0].kind, EventType::Warning);
+    assert_eq!(entries[0].reason, PROVIDER_FAILED);
+    assert_eq!(entries[0].note, "the last one");
+    assert_eq!(entries[0].object, "git/git");
+    assert_eq!(entries.last().map(|entry| entry.id), Some(7));
+    assert!(entries.windows(2).all(|pair| pair[0].id > pair[1].id));
+    assert!(entries.iter().all(|entry| entry.at.0.as_second() > 0));
+}
+
+#[tokio::test]
+async fn every_clone_of_an_emitter_shares_its_ring() {
+    let (emitter, exposure) = emitter();
+    let clone = emitter.clone();
+    clone.normal(&exposure, PUBLISHED, "from the clone").await;
+    let ring = emitter.ring();
+    clone
+        .warning(&exposure, PROVIDER_FAILED, "and a warning")
+        .await;
+    let notes = ring
+        .entries()
+        .into_iter()
+        .map(|entry| (entry.id, entry.note))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        notes,
+        [
+            (2, "and a warning".to_owned()),
+            (1, "from the clone".to_owned())
+        ]
+    );
 }
 
 use crate::api::{Exposure, ExposureSpec, Publication, ServiceRef, SpecHostname};

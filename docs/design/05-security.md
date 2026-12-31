@@ -24,6 +24,13 @@
 - **Credentials flow one way:** from Secret files into the client. They never
   reach a log, an event, a status, an error message or a metric. Types that
   hold one do not derive `Debug`.
+- **The web interface trusts whoever reaches its port.** It reads the store
+  and the events of the controller and writes nothing: no right is gained
+  through it, and whoever reaches it reads every Exposure, the last events
+  and, with `ui.settings`, the configuration, a secret as its file and
+  `set`. Every answer carries a strict `Content-Security-Policy` and no
+  header of CORS; the site decides who reaches the port
+  ([08](08-web-interface.md)).
 
 ## 2. RBAC
 
@@ -130,3 +137,7 @@ its documented price.
 - **Why a route does not answer.** The active check tells the stage and the
   cause, not what the ingress thinks of the object. And it proves one request
   to `/`: not every path of a Service, not every client. [06](06-readiness.md)
+- **The web interface is plain HTTP.** Whoever reads the traffic between a
+  reader and the pod reads what the reader does. A site serves it over TLS
+  at its edge, or reaches it through the API server
+  ([08](08-web-interface.md)).
