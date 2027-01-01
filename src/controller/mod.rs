@@ -85,6 +85,16 @@ pub enum RunError {
     Ui(#[from] crate::ui::StartError),
 }
 
+/// Where the process listens when it runs as a pod: the endpoints of the pod
+/// on [`crate::observability::ADDRESS`], and the web interface, when the
+/// configuration has it, on every address of the port of its section.
+pub fn listens(config: &Config) -> (SocketAddr, Option<u16>) {
+    (
+        crate::observability::ADDRESS,
+        config.ui.as_ref().map(|ui| ui.port),
+    )
+}
+
 /// Runs until the process is stopped: Ctrl+C, or the `SIGTERM` a pod receives
 /// when it is stopped. The reconciliations in flight finish.
 pub async fn run(config: Config, client: Client) -> Result<(), RunError> {
@@ -94,11 +104,12 @@ pub async fn run(config: Config, client: Client) -> Result<(), RunError> {
             _ = terminated() => {}
         }
     };
-    let ui = match &config.ui {
-        Some(ui) => Some(crate::ui::listen(ui.port).await?),
+    let (endpoints, ui) = listens(&config);
+    let ui = match ui {
+        Some(port) => Some(crate::ui::listen(port).await?),
         None => None,
     };
-    run_with(config, client, ui, stopped).await
+    drive(config, client, endpoints, ui, stopped).await
 }
 
 /// `SIGTERM`: what a pod receives when it is stopped.
@@ -136,6 +147,19 @@ pub async fn run_with(
     shutdown: impl Future<Output = ()> + Send + Sync + 'static,
 ) -> Result<(), RunError> {
     let endpoints = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    drive(config, client, endpoints, ui, shutdown).await
+}
+
+/// Runs the controller until `shutdown` resolves: the endpoints of the pod
+/// on `endpoints`, and the web interface on `ui` when there is one. Their
+/// tasks end with the runtime.
+async fn drive(
+    config: Config,
+    client: Client,
+    endpoints: SocketAddr,
+    ui: Option<TcpListener>,
+    shutdown: impl Future<Output = ()> + Send + Sync + 'static,
+) -> Result<(), RunError> {
     let routes = route::kube::api_resource();
     let tcp_routes = route::kube::tcp_api_resource();
     let prober = match &config.readiness {
