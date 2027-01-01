@@ -17,11 +17,12 @@ nothing holds its task alone.
 ## 2. The pages
 
 Svelte 5, built by Vite into `ui/dist/`: one page, one script and one
-style, of fixed names, embedded with `include_bytes!`. The CI builds them
-again from the sources and refuses what differs from what is committed.
-The page loads its script and its style next to itself and asks the API
-under its own folder, by relative addresses: every `ui.path` serves the same
-three files.
+style, of fixed names, embedded with `include_bytes!`. Nothing built is
+committed: the CI builds the pages before it builds the binary, and whoever
+builds with `cargo` does the same first (`pnpm install --frozen-lockfile`
+and `pnpm build` in `ui/`: Node 24 and pnpm). The page loads its script and
+its style next to itself and asks the API under its own folder, by relative
+addresses: every `ui.path` serves the same three files.
 
 ## 3. The API
 

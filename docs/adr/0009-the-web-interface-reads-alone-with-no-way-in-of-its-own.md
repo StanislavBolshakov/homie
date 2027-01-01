@@ -28,10 +28,12 @@ Without it the process holds 10.3 MiB of RSS idle, 1.2 MiB on the heap
    when the configuration has the section; 8080 keeps no Service, so
    `/metrics` stays in. Its accept loop is the one of the endpoints of the
    pod.
-4. The pages: Svelte 5, Vite and Tailwind CSS 4, built into `ui/dist/` and
-   committed: a page, a script and a style of fixed names, embedded with
+4. The pages: Svelte 5, Vite and Tailwind CSS 4, built by Vite into
+   `ui/dist/`: a page, a script and a style of fixed names, embedded with
    `include_bytes!` of the standard library. No crate is added. 120 kB, 38 kB
-   gzip (2026-12-31). The CI builds them again and refuses what differs.
+   gzip (2026-12-31). Nothing built is committed: the CI builds the pages
+   before it builds the binary, and so does whoever builds with `cargo`
+   (`pnpm build` in `ui/`).
 5. The API, under `ui.path`: `/api/v1/state`, `/api/v1/events` (the last
    200, from a ring written where the events are) and `/api/v1/config` (with
    `settings`). The state is the model of the page, computed from the store
@@ -54,5 +56,5 @@ Without it the process holds 10.3 MiB of RSS idle, 1.2 MiB on the heap
 One binary, and the interface off changes nothing; nothing is kept per
 reader, and no crate is added. Whoever reaches the port reads everything; a
 site that needs otherwise does it at its edge. Node, `pnpm` and a lock file
-come into the repository for the pages alone, and the state is seen with the
-lag of 2 s.
+come into the repository for the pages alone, and the binary is built only
+after they are; the state is seen with the lag of 2 s.

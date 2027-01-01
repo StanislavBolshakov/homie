@@ -1,10 +1,10 @@
-# The gate (the pages of the web interface built again from their sources,
-# and what is committed of them; then tests/scripts/check.sh: the format, the
-# lints, the tests and the line count), the audit of the dependencies against
-# the published advisories, and on a tag `vX.Y.Z` the image of the two
-# architectures, published to the registry of the repository under its
-# version alone, its digest an output of the job; then the Release on GitHub,
-# made of the Conventional Commits of the tag.
+# The gate (the pages of the web interface built from their sources, then
+# tests/scripts/check.sh: the format, the lints, the tests and the line
+# count), the audit of the dependencies against the published advisories, and
+# on a tag `vX.Y.Z` the image of the two architectures, published to the
+# registry of the repository under its version alone, its digest an output of
+# the job; then the Release on GitHub, made of the Conventional Commits of
+# the tag.
 name: ci
 
 on:
@@ -32,9 +32,9 @@ jobs:
       # The certificates of the tests are made with the `openssl` command;
       # the C code of `aws-lc-sys` is built by `cmake`.
       - run: sudo apt-get update -q && sudo apt-get install -y -q openssl cmake
-      # The pages of the web interface are built into the binary: they are
-      # built again from `ui/`, and what is committed must be what the
-      # sources build. pnpm is the one `ui/package.json` names.
+      # The pages of the web interface are built into the binary, and the gate
+      # compiles it: they are built first, from `ui/`. pnpm is the one
+      # `ui/package.json` names.
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -45,7 +45,6 @@ jobs:
         working-directory: ui
       - run: pnpm build
         working-directory: ui
-      - run: git diff --exit-code -- ui/dist
       - run: tests/scripts/check.sh
 
   audit:
@@ -79,6 +78,16 @@ jobs:
           targets: ${{ matrix.target }}
       # The C code of `aws-lc-sys` is built by `cmake`.
       - run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools cmake
+      # The pages of the web interface are built into the binary: they are
+      # built first, from `ui/`.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+        working-directory: ui
+      - run: pnpm build
+        working-directory: ui
       - run: cargo build --release --locked --target ${{ matrix.target }}
         env:
           # The linker of a musl target: the gcc of the host with the specs

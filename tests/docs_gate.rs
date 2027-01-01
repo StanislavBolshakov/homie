@@ -1,10 +1,9 @@
 //! The gate and what runs it: `tests/scripts/lines.sh` reads every file of
 //! Rust code that git tracks, `tests/scripts/check.sh` is the four steps of
 //! the gate: the format, the lints, the tests and the line count. The CI
-//! builds the pages of the web interface again and compares them with what
-//! is committed, runs the script, builds the image of the two architectures,
-//! and makes the Release of a tag. The scripts are executable as git holds
-//! them.
+//! builds the pages of the web interface before it compiles the binary, runs
+//! the script, builds the image of the two architectures, and makes the
+//! Release of a tag. The scripts are executable as git holds them.
 
 use std::path::Path;
 use std::process::Command;
@@ -59,27 +58,58 @@ fn the_ci_runs_what_the_gate_runs() {
     // The gate is one script; the CI runs it.
     assert!(workflow.contains("- run: tests/scripts/check.sh"));
 
-    // The pages of the web interface are built into the binary: the CI
-    // builds them again from their sources, with the package manager the
-    // sources name, and what is committed must be what they build.
-    let pages = workflow
-        .find("pnpm install --frozen-lockfile")
-        .expect("the pages are installed");
-    let built = workflow.find("pnpm build").expect("the pages are built");
-    let compared = workflow
-        .find("git diff --exit-code -- ui/dist")
-        .expect("the pages are compared");
-    let gate = workflow
-        .find("- run: tests/scripts/check.sh")
-        .expect("the gate");
-    assert!(pages < built && built < compared && compared < gate);
-    assert!(workflow.contains("actions/setup-node@v7"));
-    assert!(workflow.contains("node-version: 24"));
+    // The pages of the web interface are built into the binary, and nothing
+    // built is tracked: the gate compiles the binary, and so does every
+    // release build, so each builds the pages first from `ui/`, with the
+    // package manager the sources name.
+    let tracked = Command::new("git")
+        .args(["ls-files", "ui/dist"])
+        .current_dir(ROOT)
+        .output()
+        .expect("git is there");
+    assert!(
+        tracked.stdout.is_empty(),
+        "nothing built is tracked: {}",
+        String::from_utf8_lossy(&tracked.stdout)
+    );
+    assert!(read(".gitignore").contains("/ui/dist"));
     let package = read("ui/package.json");
     assert!(
         package.contains("\"packageManager\": \"pnpm@"),
         "the package manager is named by the sources"
     );
+    let from = |opening: &str, closing: &str| {
+        &workflow
+            [workflow.find(opening).expect("a job")..workflow.find(closing).expect("the job after")]
+    };
+    for (job, compiled) in [
+        (
+            from("\n  check:\n", "\n  audit:\n"),
+            "tests/scripts/check.sh",
+        ),
+        (
+            from("\n  build:\n", "\n  image:\n"),
+            "cargo build --release",
+        ),
+    ] {
+        assert!(
+            job.contains("actions/setup-node@v7") && job.contains("node-version: 24"),
+            "the pages are built before {compiled}"
+        );
+        let installed = job
+            .find("pnpm install --frozen-lockfile")
+            .unwrap_or_else(|| panic!("the pages are installed before {compiled}"));
+        let built = job
+            .find("pnpm build")
+            .unwrap_or_else(|| panic!("the pages are built before {compiled}"));
+        let cargo = job
+            .find(compiled)
+            .unwrap_or_else(|| panic!("{compiled} is run"));
+        assert!(
+            installed < built && built < cargo,
+            "the pages are built before {compiled}"
+        );
+    }
     let check = read("tests/scripts/check.sh");
     assert!(check.contains("cargo fmt --check"));
     assert!(check.contains("cargo clippy --all-targets --locked -- -D warnings"));
