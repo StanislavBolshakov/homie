@@ -67,7 +67,10 @@ With a `ui` section in the configuration
 ([Installation](installation.md)), HOMIE serves the interface on `ui.port`
 of the pod, under `ui.path`: every Exposure as its status tells it, with
 its routes, its conditions and its records; the last 200 events; and with
-`ui.settings`, the configuration as the process read it.
+`ui.settings`, the configuration as the process read it. Its pages are
+Publications, Events and Configuration; the place is in the hash of the
+address, so a line of the registry is a link
+([08, section 2](design/08-web-interface.md)).
 
 ```sh
 kubectl port-forward -n homie-system deploy/homie 8081:8081
