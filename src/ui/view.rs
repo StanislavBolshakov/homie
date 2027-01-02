@@ -14,22 +14,23 @@ use crate::api::{Exposure, ExposureSpec, ExposureStatus};
 use crate::config::{Config, Zone};
 use crate::model::Hostname;
 use crate::ui::routes;
-
+use crate::ui::states::{self, State};
 /// The answer of `/api/v1/state`.
 #[derive(Debug, Serialize)]
-pub struct StateView {
+pub struct StateView<'a> {
     /// Whether the page of the configuration is served.
     pub settings: bool,
     /// Every Exposure, by namespace, then by name.
-    pub exposures: Vec<ExposureView>,
+    pub exposures: Vec<ExposureView<'a>>,
 }
 
 /// One Exposure as the pages show it.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ExposureView {
+pub struct ExposureView<'a> {
     pub namespace: String,
     pub name: String,
+    pub state: State,
     /// `metadata.generation`.
     pub generation: i64,
     /// The generation its status describes.
@@ -38,7 +39,7 @@ pub struct ExposureView {
     pub created: String,
     pub target: TargetView,
     /// The spec as the object carries it.
-    pub spec: serde_json::Value,
+    pub spec: &'a ExposureSpec,
     pub routes: Vec<routes::RouteView>,
     pub conditions: Vec<ConditionView>,
     /// One per published name, provider that is on, and family of an address.
@@ -68,6 +69,7 @@ pub struct ConditionView {
     pub message: String,
     /// When the condition last changed, as RFC 3339.
     pub since: String,
+    pub state: State,
 }
 
 /// A record a provider that is on has for a published name.
@@ -80,11 +82,19 @@ pub struct RecordView {
     /// `A` or `AAAA`.
     #[serde(rename = "type")]
     pub kind: &'static str,
+    /// The addresses the name leads to, of the family of the record.
+    pub value: String,
     pub ttl: u32,
+    /// The state of the condition of the provider; not known yet while the
+    /// status has none.
+    pub state: State,
+    /// The reason of the condition of the provider. Empty while the status
+    /// has none.
+    pub reason: String,
 }
 
 /// The state of every Exposure, by namespace, then by name.
-pub fn state(config: &Config, exposures: &[Arc<Exposure>]) -> StateView {
+pub fn state<'a>(config: &Config, exposures: &'a [Arc<Exposure>]) -> StateView<'a> {
     let mut exposures = exposures
         .iter()
         .map(|object| exposure(config, object))
@@ -97,13 +107,15 @@ pub fn state(config: &Config, exposures: &[Arc<Exposure>]) -> StateView {
 }
 
 /// One Exposure as the pages show it.
-pub fn exposure(config: &Config, object: &Exposure) -> ExposureView {
+pub fn exposure<'a>(config: &Config, object: &'a Exposure) -> ExposureView<'a> {
     let spec = &object.spec;
     let status = object.status.as_ref();
+    let state = states::exposure(status);
     let target = target(spec);
     ExposureView {
         namespace: object.namespace().unwrap_or_default(),
         name: object.name_any(),
+        state,
         generation: object.meta().generation.unwrap_or_default(),
         observed: status
             .and_then(|status| status.observed_generation)
@@ -111,10 +123,16 @@ pub fn exposure(config: &Config, object: &Exposure) -> ExposureView {
         created: stamp(object.meta().creation_timestamp.as_ref()),
         records: records(config, &target, status),
         target,
-        spec: serde_json::to_value(spec).unwrap_or_default(),
+        spec,
         routes: routes::routes(config, spec, status),
         conditions: status
-            .map(|status| status.conditions.iter().map(condition).collect())
+            .map(|status| {
+                status
+                    .conditions
+                    .iter()
+                    .map(|held| condition(held, state))
+                    .collect()
+            })
             .unwrap_or_default(),
     }
 }
@@ -143,8 +161,9 @@ fn target(spec: &ExposureSpec) -> TargetView {
 }
 
 /// The records the providers that are on have for the published names: one
-/// per name, provider and family of the addresses the names lead to. CoreDNS
-/// has a record for a name under one of its zones alone.
+/// per name, provider and family of the addresses the names lead to, with the
+/// addresses of that family and what the condition of the provider says of
+/// them. CoreDNS has a record for a name under one of its zones alone.
 fn records(
     config: &Config,
     target: &TargetView,
@@ -159,18 +178,23 @@ fn records(
             vec![IpAddr::V4(config.internal_vip)]
         }
     };
-    let families = [
-        addresses
-            .iter()
-            .any(|address| address.is_ipv4())
-            .then_some("A"),
-        addresses
-            .iter()
-            .any(|address| address.is_ipv6())
-            .then_some("AAAA"),
-    ]
-    .into_iter()
-    .flatten();
+    // The kind of the record and its addresses, one per family an address is of.
+    let families = [("A", false), ("AAAA", true)]
+        .into_iter()
+        .map(|(kind, sixth)| {
+            (
+                kind,
+                addresses
+                    .iter()
+                    .filter(|address| address.is_ipv6() == sixth)
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        })
+        .filter(|(_, value)| !value.is_empty())
+        .collect::<Vec<_>>();
+    let of = states::exposure(status);
     let mut records = Vec::new();
     for name in status.into_iter().flat_map(|status| &status.published) {
         let Ok(hostname) = Hostname::parse(&name.hostname) else {
@@ -187,24 +211,37 @@ fn records(
         .into_iter()
         .flatten()
         {
-            records.extend(families.clone().map(|kind| RecordView {
+            let kind = format!("{provider}Ready");
+            let told = status.and_then(|status| {
+                status
+                    .conditions
+                    .iter()
+                    .find(|condition| condition.type_ == kind)
+            });
+            records.extend(families.iter().map(|(kind, value)| RecordView {
                 provider,
                 name: name.hostname.clone(),
                 kind,
+                value: value.clone(),
                 ttl: config.dns.ttl_seconds,
+                state: told.map_or(State::Unknown, |told| states::condition(told, of)),
+                reason: told.map(|told| told.reason.clone()).unwrap_or_default(),
             }));
         }
     }
     records
 }
 
-fn condition(condition: &Condition) -> ConditionView {
+/// One condition with its state.
+fn condition(condition: &Condition, of: State) -> ConditionView {
+    let state = states::condition(condition, of);
     ConditionView {
         kind: condition.type_.clone(),
         status: condition.status.clone(),
         reason: condition.reason.clone(),
         message: condition.message.clone(),
         since: stamp(Some(&condition.last_transition_time)),
+        state,
     }
 }
 

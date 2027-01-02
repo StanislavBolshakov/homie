@@ -9,6 +9,7 @@ pub mod pages;
 pub mod routes;
 pub mod rows;
 pub mod state;
+pub mod states;
 pub mod view;
 
 #[cfg(test)]
@@ -25,6 +26,9 @@ mod rows_tests;
 
 #[cfg(test)]
 mod state_tests;
+
+#[cfg(test)]
+mod states_tests;
 
 #[cfg(test)]
 mod view_tests;

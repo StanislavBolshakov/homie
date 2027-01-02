@@ -5,10 +5,10 @@
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
 use serde::Serialize;
 
-use crate::api::conditions::reason;
-use crate::api::{ExposureSpec, ExposureStatus, Publication, ServiceRef, SpecRoute};
+use crate::api::{ExposureSpec, ExposureStatus, Protocol, Publication, ServiceRef, SpecRoute};
 use crate::config::Config;
 use crate::model::Scope;
+use crate::ui::states::{self, State};
 use crate::ui::view::stamp;
 
 /// One route of an Exposure: a port of its names, and the Service behind it.
@@ -26,8 +26,10 @@ pub struct RouteView {
     pub hostnames: Vec<String>,
     /// The publications the route is made for: `internal`, `external`.
     pub scopes: Vec<&'static str>,
-    /// `ready`, `degraded`, `pending` or `disabled`.
-    pub state: &'static str,
+    /// The entry points the route listens on, one per publication it is made
+    /// for, in the order of `scopes`. Empty when none serves its port.
+    pub entry_points: Vec<String>,
+    pub state: State,
     pub reason: String,
     pub message: String,
     /// When the route came to its state, as RFC 3339. Empty when the status
@@ -38,7 +40,7 @@ pub struct RouteView {
 /// What the status says of a route.
 #[derive(Debug, Clone)]
 struct Told {
-    state: &'static str,
+    state: State,
     reason: String,
     message: String,
     since: String,
@@ -46,9 +48,9 @@ struct Told {
 
 impl Told {
     /// The status says nothing yet.
-    fn pending() -> Self {
+    fn unknown() -> Self {
         Self {
-            state: "pending",
+            state: State::Unknown,
             reason: String::new(),
             message: String::new(),
             since: String::new(),
@@ -69,7 +71,7 @@ pub fn routes(
             .routes
             .iter()
             .flatten()
-            .map(|route| listed(spec, route, status))
+            .map(|route| listed(config, spec, route, status))
             .collect();
     };
     let scopes = enabled(spec);
@@ -86,24 +88,26 @@ pub fn routes(
             "HTTPS",
             i32::from(config.https_port()),
             service,
-            scopes
-                .iter()
-                .flat_map(|scope| names(spec, *scope))
-                .collect(),
-            scopes.iter().map(|scope| scope.as_str()).collect(),
+            Made::of(config, spec, &scopes, Protocol::Https, config.https_port()),
             of,
         ));
     }
     for scope in &scopes {
         let of = told(vec![route_condition(status, *scope)]);
         for entry in config.routes.tcp.get(*scope) {
+            let made = Made::of(
+                config,
+                spec,
+                std::slice::from_ref(scope),
+                Protocol::Tcp,
+                entry.port,
+            );
             routes.push(line(
                 String::new(),
                 "TCP",
                 i32::from(entry.port),
                 service,
-                names(spec, *scope),
-                vec![scope.as_str()],
+                made,
                 of.clone(),
             ));
         }
@@ -113,15 +117,20 @@ pub fn routes(
 
 /// A route of `spec.routes`: its line in the status says whether it is
 /// delivered. It is made for every publication the spec enables.
-fn listed(spec: &ExposureSpec, route: &SpecRoute, status: Option<&ExposureStatus>) -> RouteView {
+fn listed(
+    config: &Config,
+    spec: &ExposureSpec,
+    route: &SpecRoute,
+    status: Option<&ExposureStatus>,
+) -> RouteView {
     let scopes = enabled(spec);
     let of = status
         .and_then(|status| status.routes.iter().find(|line| line.name == route.name))
-        .map_or_else(Told::pending, |line| Told {
+        .map_or_else(Told::unknown, |line| Told {
             state: if line.ready {
-                "ready"
+                State::Ready
             } else {
-                by_reason(&line.reason)
+                states::route(&line.reason)
             },
             reason: line.reason.clone(),
             message: line.message.clone(),
@@ -132,11 +141,13 @@ fn listed(spec: &ExposureSpec, route: &SpecRoute, status: Option<&ExposureStatus
         route.protocol.as_str(),
         route.port,
         &route.service_ref,
-        scopes
-            .iter()
-            .flat_map(|scope| names(spec, *scope))
-            .collect(),
-        scopes.iter().map(|scope| scope.as_str()).collect(),
+        Made::of(
+            config,
+            spec,
+            &scopes,
+            route.protocol,
+            u16::try_from(route.port).unwrap_or_default(),
+        ),
         of,
     )
 }
@@ -146,8 +157,7 @@ fn line(
     protocol: &'static str,
     port: i32,
     service: &ServiceRef,
-    hostnames: Vec<String>,
-    scopes: Vec<&'static str>,
+    made: Made,
     of: Told,
 ) -> RouteView {
     RouteView {
@@ -156,12 +166,55 @@ fn line(
         port,
         service: service.name.clone(),
         service_port: service.port,
-        hostnames,
-        scopes,
+        hostnames: made.hostnames,
+        scopes: made.scopes,
+        entry_points: made.entry_points,
         state: of.state,
         reason: of.reason,
         message: of.message,
         since: of.since,
+    }
+}
+
+/// Where a route is made for: the names of its publications, the
+/// publications, and the entry points that serve it, one per publication.
+struct Made {
+    hostnames: Vec<String>,
+    scopes: Vec<&'static str>,
+    entry_points: Vec<String>,
+}
+
+impl Made {
+    /// A route of `protocol` on `port`, made for the publications in `scopes`:
+    /// the entry points are where the HTTPS entry points do for HTTPS, and
+    /// where the port is listed for TCP.
+    fn of(
+        config: &Config,
+        spec: &ExposureSpec,
+        scopes: &[Scope],
+        protocol: Protocol,
+        port: u16,
+    ) -> Self {
+        let model = match protocol {
+            Protocol::Https => crate::model::Protocol::Https,
+            Protocol::Tcp => crate::model::Protocol::Tcp,
+        };
+        Self {
+            hostnames: scopes
+                .iter()
+                .flat_map(|scope| names(spec, *scope))
+                .collect(),
+            scopes: scopes.iter().map(|scope| scope.as_str()).collect(),
+            entry_points: scopes
+                .iter()
+                .filter_map(|scope| {
+                    config
+                        .routes
+                        .entry_point(*scope, model, port, config.https_port())
+                })
+                .map(str::to_owned)
+                .collect(),
+        }
     }
 }
 
@@ -170,17 +223,17 @@ fn line(
 /// is known while one of them is missing.
 fn told(conditions: Vec<Option<&Condition>>) -> Told {
     let Some(all) = conditions.iter().copied().collect::<Option<Vec<_>>>() else {
-        return Told::pending();
+        return Told::unknown();
     };
     match all.iter().find(|condition| condition.status != "True") {
         Some(condition) => Told {
-            state: by_reason(&condition.reason),
+            state: states::route(&condition.reason),
             reason: condition.reason.clone(),
             message: condition.message.clone(),
             since: stamp(Some(&condition.last_transition_time)),
         },
         None => Told {
-            state: "ready",
+            state: State::Ready,
             reason: all[0].reason.clone(),
             message: all[0].message.clone(),
             since: all
@@ -205,15 +258,6 @@ fn route_condition(status: Option<&ExposureStatus>, scope: Scope) -> Option<&Con
             .iter()
             .find(|condition| condition.type_ == kind)
     })
-}
-
-/// The state of a route that is not delivered: what is not asked for, or
-/// not its provider's to do, is off; the rest is degraded.
-fn by_reason(reason: &str) -> &'static str {
-    match reason {
-        reason::DISABLED | reason::PROVIDER_OFF | reason::NOT_APPLICABLE => "disabled",
-        _ => "degraded",
-    }
 }
 
 /// The publications the spec enables.

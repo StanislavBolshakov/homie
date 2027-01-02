@@ -264,6 +264,7 @@ async fn the_state_and_the_events_carry_what_the_controller_knows() {
     assert_eq!(routes[0]["port"], 443);
     assert_eq!(routes[0]["state"], "ready");
     assert_eq!(routes[0]["scopes"], serde_json::json!(["internal"]));
+    assert_eq!(routes[0]["entryPoints"], serde_json::json!(["private"]));
     let conditions = git["conditions"].as_array().expect("the conditions");
     assert_eq!(conditions.len(), 7);
     assert_eq!(conditions[0]["type"], "InternalRouteReady");
@@ -275,6 +276,19 @@ async fn the_state_and_the_events_carry_what_the_controller_knows() {
             .as_str()
             .is_some_and(|since| since.ends_with('Z'))
     );
+
+    // The states are the binary's: of the Exposure and of each condition.
+    assert_eq!(git["state"], "degraded");
+    assert_eq!(conditions[0]["state"], "ready");
+    assert_eq!(conditions[6]["state"], "degraded");
+    let coredns = conditions
+        .iter()
+        .find(|condition| condition["type"] == "CoreDNSReady")
+        .expect("the condition of CoreDNS");
+    assert_eq!(coredns["state"], "degraded");
+    // An Exposure with no status yet is not known.
+    assert_eq!(exposures[1]["state"], "unknown");
+    assert_eq!(exposures[1]["routes"][0]["state"], "unknown");
 
     let (status, headers, body) = get(address, "/api/v1/events").await;
     assert_eq!(status, StatusCode::OK);

@@ -76,7 +76,7 @@ async fn the_state_is_built_again_at_most_once_a_second() {
     assert_ne!(built.etag, empty.etag);
     let text = String::from_utf8_lossy(&built.bytes).into_owned();
     assert!(text.contains(r#""name":"git""#), "{text}");
-    assert!(text.contains(r#""state":"pending""#), "{text}");
+    assert!(text.contains(r#""state":"unknown""#), "{text}");
 
     // And it holds for another second.
     let held = snapshot.get(&config, &store);

@@ -13,6 +13,7 @@ use crate::api::{
 };
 use crate::config::Config;
 use crate::model::Hostname;
+use crate::ui::states::State;
 use crate::ui::view;
 
 const PLAIN: &str = "{ entryPoints: { internal: private, external: public } }";
@@ -75,7 +76,8 @@ fn exposure(internal: &[&str], external: &[&str]) -> Exposure {
 
 #[test]
 fn an_exposure_with_no_status_is_shown_with_its_spec_and_nothing_known() {
-    let shown = view::exposure(&parsed(PLAIN, ""), &exposure(&["git.example.com"], &[]));
+    let (config, object) = (parsed(PLAIN, ""), exposure(&["git.example.com"], &[]));
+    let shown = view::exposure(&config, &object);
     assert_eq!(
         (shown.namespace.as_str(), shown.name.as_str()),
         ("tools", "git")
@@ -90,14 +92,15 @@ fn an_exposure_with_no_status_is_shown_with_its_spec_and_nothing_known() {
     assert!(shown.records.is_empty());
 
     // The spec as the object carries it: a field that is absent stays absent.
-    assert_eq!(shown.spec["serviceRef"]["name"], "forgejo");
-    assert_eq!(shown.spec["internal"]["enabled"], true);
+    let spec = serde_json::to_value(shown.spec).expect("the spec is plain data");
+    assert_eq!(spec["serviceRef"]["name"], "forgejo");
+    assert_eq!(spec["internal"]["enabled"], true);
     assert_eq!(
-        shown.spec["internal"]["hostnames"],
+        spec["internal"]["hostnames"],
         serde_json::json!(["git.example.com"])
     );
     for absent in ["address", "addresses", "routes"] {
-        assert!(shown.spec.get(absent).is_none(), "{absent}: {}", shown.spec);
+        assert!(spec.get(absent).is_none(), "{absent}: {spec}");
     }
 
     // The route of the Service, on the port of the HTTPS entry points: known
@@ -113,7 +116,7 @@ fn an_exposure_with_no_status_is_shown_with_its_spec_and_nothing_known() {
     assert_eq!(route.scopes, ["internal"]);
     assert_eq!(
         (route.state, route.reason.as_str(), route.since.as_str()),
-        ("pending", "", "")
+        (State::Unknown, "", "")
     );
 }
 
@@ -155,10 +158,12 @@ fn the_routes_of_a_service_follow_its_publications_the_tcp_ports_and_the_conditi
     assert_eq!(https.port, 8443);
     assert_eq!(https.hostnames, ["git.example.com", "git.example.net"]);
     assert_eq!(https.scopes, ["internal", "external"]);
-    assert_eq!(https.state, "degraded");
+    assert_eq!(https.state, State::Degraded);
     assert_eq!(https.reason, reason::EXTERNAL_UNAVAILABLE);
     assert_eq!(https.message, "no public DNS provider");
     assert_eq!(https.since, "2023-11-14T22:16:40Z");
+    // The entry points: one per publication for HTTPS.
+    assert_eq!(https.entry_points, ["private", "public"]);
 
     // A TCP route per port of a publication, on the state of that publication.
     let tcp = &shown.routes[1];
@@ -166,7 +171,9 @@ fn the_routes_of_a_service_follow_its_publications_the_tcp_ports_and_the_conditi
     assert_eq!(tcp.port, 22);
     assert_eq!(tcp.scopes, ["internal"]);
     assert_eq!(tcp.hostnames, ["git.example.com"]);
-    assert_eq!(tcp.state, "ready");
+    assert_eq!(tcp.state, State::Ready);
+    // The entry point of the port.
+    assert_eq!(tcp.entry_points, ["ssh"]);
     assert_eq!(tcp.since, "2023-11-14T22:15:00Z");
 
     // The conditions, each with the time of its last change.
@@ -179,7 +186,10 @@ fn the_routes_of_a_service_follow_its_publications_the_tcp_ports_and_the_conditi
 
 #[test]
 fn the_routes_of_spec_routes_come_from_the_lines_of_the_status() {
-    let config = parsed(PLAIN, "");
+    let config = parsed(
+        "{ entryPoints: { internal: private, external: public }, tcp: { internal: [{ port: 22, entryPoint: ssh }] } }",
+        "",
+    );
     let mut exposure = Exposure::new(
         "git",
         ExposureSpec {
@@ -262,11 +272,16 @@ fn the_routes_of_spec_routes_come_from_the_lines_of_the_status() {
     assert_eq!(
         listed,
         [
-            ("web", "HTTPS", 443, "forgejo", 3000, "ready"),
-            ("ssh", "TCP", 22, "forgejo-ssh", 22, "degraded"),
-            ("new", "TCP", 2222, "forgejo-new", 2222, "pending"),
+            ("web", "HTTPS", 443, "forgejo", 3000, State::Ready),
+            ("ssh", "TCP", 22, "forgejo-ssh", 22, State::Degraded),
+            ("new", "TCP", 2222, "forgejo-new", 2222, State::Unknown),
         ]
     );
+    // The entry points: of the publication for HTTPS, of the port for TCP,
+    // and none for a port no entry point serves.
+    assert_eq!(shown.routes[0].entry_points, ["private"]);
+    assert_eq!(shown.routes[1].entry_points, ["ssh"]);
+    assert!(shown.routes[2].entry_points.is_empty());
     assert_eq!(shown.routes[1].reason, reason::SERVICE_NOT_FOUND);
     assert_eq!(
         shown.routes[1].message,
@@ -334,6 +349,29 @@ fn the_records_follow_the_published_names_the_zones_and_the_providers() {
         shown.target,
         view::TargetView::Addresses { ref addresses } if addresses.as_slice() == ["192.0.2.40", "2001:db8::40"]
     ));
+    // The addresses of the family; and nothing known yet of the providers,
+    // for the status says of none.
+    assert_eq!(
+        shown
+            .records
+            .iter()
+            .map(|record| (record.kind, record.value.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("A", "192.0.2.40"),
+            ("AAAA", "2001:db8::40"),
+            ("A", "192.0.2.40"),
+            ("AAAA", "2001:db8::40"),
+            ("A", "192.0.2.40"),
+            ("AAAA", "2001:db8::40"),
+        ]
+    );
+    assert!(
+        shown
+            .records
+            .iter()
+            .all(|record| record.state == State::Unknown && record.reason.is_empty())
+    );
     assert!(shown.routes.is_empty());
 
     // A Service has one A record, to the internal VIP, with the TTL of the
@@ -347,22 +385,38 @@ fn the_records_follow_the_published_names_the_zones_and_the_providers() {
         published: vec![PublishedName::internal(
             &Hostname::parse("git.example.com").expect("a hostname"),
         )],
+        conditions: vec![condition(
+            "CoreDNSReady",
+            "True",
+            reason::APPLIED,
+            "the records are in place",
+            1,
+        )],
         ..ExposureStatus::default()
     });
     let shown = view::exposure(&config, &git);
-    let records = shown
-        .records
-        .iter()
-        .map(|record| {
-            (
-                record.provider,
-                record.name.as_str(),
-                record.kind,
-                record.ttl,
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(records, [("CoreDNS", "git.example.com", "A", 60)]);
+    let record = &shown.records[0];
+    assert_eq!(
+        (
+            record.provider,
+            record.name.as_str(),
+            record.kind,
+            record.ttl
+        ),
+        ("CoreDNS", "git.example.com", "A", 60)
+    );
+    // To the VIP, and what the condition of the provider says of it.
+    assert_eq!(record.value, "192.0.2.10");
+    assert_eq!(
+        (record.state, record.reason.as_str()),
+        (State::Ready, reason::APPLIED)
+    );
+    assert!(
+        shown
+            .records
+            .iter()
+            .all(|record| record.reason == reason::APPLIED)
+    );
     assert!(view::exposure(&parsed(PLAIN, ""), &git).records.is_empty());
 }
 
@@ -377,7 +431,8 @@ fn the_state_lists_the_exposures_by_namespace_and_name_and_says_whether_the_sett
         writer.apply_watcher_event(&Event::Apply(object));
     }
     let store = writer.as_reader();
-    let state = view::state(&config, &store.state());
+    let known = store.state();
+    let state = view::state(&config, &known);
     let listed = state
         .exposures
         .iter()
