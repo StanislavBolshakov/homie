@@ -12,7 +12,7 @@ spec:
   # The tag of a release, `vX.Y.Z`; the image of the same release is in
   # homie.yaml.
   ref:
-    tag: v0.2.0
+    tag: v0.2.1
   interval: 10m
   timeout: 1m
   url: https://example.com/homie/homie.git
