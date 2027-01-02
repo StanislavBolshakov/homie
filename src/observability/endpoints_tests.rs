@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
+use hyper::Method;
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
@@ -53,20 +54,24 @@ fn the_port_is_8080() {
 #[test]
 fn every_path_has_its_answer() {
     assert_eq!(
-        answer("/livez", false, ""),
+        answer(&Method::GET, "/livez", false, ""),
         (
             hyper::StatusCode::OK,
             "text/plain; charset=utf-8",
-            "ok\n".to_owned()
+            "ok\n".to_owned(),
+            None
         )
     );
 
-    let (status, _, body) = answer("/readyz", false, "");
+    let (status, _, body, _) = answer(&Method::GET, "/readyz", false, "");
     assert_eq!(status, hyper::StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("not listed"), "{body}");
-    assert_eq!(answer("/readyz", true, "").0, hyper::StatusCode::OK);
+    assert_eq!(
+        answer(&Method::GET, "/readyz", true, "").0,
+        hyper::StatusCode::OK
+    );
 
-    let (status, content_type, body) = answer("/metrics", false, "homie_up 1\n");
+    let (status, content_type, body, _) = answer(&Method::GET, "/metrics", false, "homie_up 1\n");
     assert_eq!(status, hyper::StatusCode::OK);
     assert!(
         content_type.starts_with("text/plain; version=0.0.4"),
@@ -76,10 +81,24 @@ fn every_path_has_its_answer() {
 
     for path in ["/", "/metrics/", "/livez?verbose", ""] {
         assert_eq!(
-            answer(path, true, "").0,
+            answer(&Method::GET, path, true, "").0,
             hyper::StatusCode::NOT_FOUND,
             "{path}"
         );
+    }
+}
+
+#[test]
+fn get_and_head_alone_are_answered() {
+    for path in ["/livez", "/readyz", "/metrics", "/"] {
+        let (status, content_type, body, allow) = answer(&Method::POST, path, true, "homie_up 1\n");
+        assert_eq!(status, hyper::StatusCode::METHOD_NOT_ALLOWED, "{path}");
+        assert_eq!(content_type, "text/plain; charset=utf-8");
+        assert_eq!(body, "GET and HEAD alone\n");
+        assert_eq!(allow, Some("GET, HEAD"));
+        for method in [Method::GET, Method::HEAD] {
+            assert_eq!(answer(&method, path, true, "").3, None, "{path}");
+        }
     }
 }
 

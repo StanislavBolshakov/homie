@@ -39,3 +39,6 @@ pub mod ui;
 
 #[cfg(test)]
 mod crypto_tests;
+
+#[cfg(test)]
+mod http_tests;

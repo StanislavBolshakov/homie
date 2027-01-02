@@ -138,8 +138,7 @@ resolves to the VIP. A hostname claimed by someone else is left out of the
 route and of the records alike; the other hostnames of the publication are
 published in full, and the condition of the route says the conflict. The
 active check reports whether the route answers; it does not hold the DNS
-back, and it comes after the records
-([06, section 6](06-readiness.md),
+back, and it comes after the records ([06, section 6](06-readiness.md),
 [ADR 0003](../adr/0003-the-check-runs-after-the-records.md)).
 
 A provider that is down never causes another provider's correct
@@ -186,10 +185,11 @@ the external route.
 ## 6. Observability
 
 - **Endpoints**, plain HTTP on port 8080 of the pod, with no Service of their
-  own: `/livez`, `/readyz` and `/metrics`, listed in
-  [the operations](../operations.md); the web interface has a listener of
-  its own ([08](08-web-interface.md)). `/readyz` is `503` until the first
-  list of Exposures succeeded; HOMIE lists again every 5 s until it does.
+  own: `/livez`, `/readyz` and `/metrics`, listed in [the
+  operations](../operations.md); the web interface has a listener of its own
+  ([08](08-web-interface.md)). Both answer `GET` and `HEAD` alone and close a
+  connection that brings no whole request in 30 s. `/readyz` is `503` until the
+  first list of Exposures succeeded; HOMIE lists again every 5 s until it does.
 - **Logs** are structured (`tracing`), text or JSON, at a level of the
   configuration. `error`: a pass that failed, with the namespace and name of
   the Exposure and what failed. `debug`: every pass. A credential is never

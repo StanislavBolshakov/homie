@@ -35,7 +35,6 @@ use std::sync::Arc;
 
 use hyper::Request;
 use hyper::body::Incoming;
-use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use kube::runtime::reflector::Store;
@@ -120,8 +119,7 @@ pub fn start(site: Site, listener: TcpListener) {
 
 /// One connection: HTTP/1.1, kept alive.
 async fn connected(stream: TcpStream, site: Arc<Site>) -> hyper::Result<()> {
-    http1::Builder::new()
-        .keep_alive(true)
+    crate::http::server(crate::http::HEADER_READ)
         .serve_connection(
             TokioIo::new(stream),
             service_fn(move |request: Request<Incoming>| {
