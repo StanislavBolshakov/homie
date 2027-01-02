@@ -229,6 +229,7 @@ async fn the_state_and_the_events_carry_what_the_controller_knows() {
         ))
         .expect("a client"),
         None,
+        true,
     );
     emitter
         .normal(&git, PUBLISHED, "every requested part is ready")
@@ -278,12 +279,29 @@ async fn the_state_and_the_events_carry_what_the_controller_knows() {
     let (status, headers, body) = get(address, "/api/v1/events").await;
     assert_eq!(status, StatusCode::OK);
     secured(&headers);
+    let events_tag = header(&headers, "etag")
+        .expect("the tag of the events")
+        .to_owned();
     let listed = json(&body);
     let events = listed["events"].as_array().expect("the events");
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["reason"], PUBLISHED);
     assert_eq!(events[0]["type"], "Normal");
     assert_eq!(events[0]["object"], "git/git");
+
+    // One body while no event is written: the same tag, and a 304 for it.
+    let (status, _, _) = get(address, "/api/v1/events").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, headers, body) = ask(
+        address,
+        Method::GET,
+        "/api/v1/events",
+        &[("if-none-match", events_tag.as_str())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    assert_eq!(header(&headers, "etag"), Some(events_tag.as_str()));
 
     // The page of the configuration is not served: a 404.
     let (status, _, _) = get(address, "/api/v1/config").await;

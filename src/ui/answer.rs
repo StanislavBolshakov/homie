@@ -10,7 +10,6 @@ use hyper::http::response::Builder;
 use hyper::http::{HeaderMap, Method, Request, Response, StatusCode};
 
 use crate::ui::Site;
-use crate::ui::events;
 use crate::ui::state::Body;
 
 const HTML: &str = "text/html; charset=utf-8";
@@ -84,11 +83,7 @@ pub fn answer<B>(site: &Site, request: &Request<B>) -> Response<Full<Bytes>> {
             JSON,
             request.headers(),
         ),
-        Ask::Events => fresh(
-            &Body::json(&events::events(&site.events)),
-            JSON,
-            request.headers(),
-        ),
+        Ask::Events => fresh(&site.events.get(&site.ring), JSON, request.headers()),
         Ask::Config => match &site.settings {
             Some(body) => fresh(body, JSON, request.headers()),
             None => refused(StatusCode::NOT_FOUND, "not found\n", None),

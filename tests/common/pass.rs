@@ -290,7 +290,7 @@ pub async fn context_with_events(
         api,
         &caches,
         Vec::new(),
-        homie::controller::events::Emitter::new(api.client(), None),
+        homie::controller::events::Emitter::new(api.client(), None, false),
     )
     .await
 }
@@ -304,7 +304,7 @@ pub async fn context_on(
     events: bool,
 ) -> Arc<Context> {
     let emitter = if events {
-        homie::controller::events::Emitter::new(api.client(), None)
+        homie::controller::events::Emitter::new(api.client(), None, false)
     } else {
         homie::controller::events::Emitter::off()
     };

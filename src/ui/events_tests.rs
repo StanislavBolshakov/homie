@@ -12,7 +12,7 @@ fn emitter() -> events::Emitter {
         "http://127.0.0.1:9".parse().expect("an address"),
     ))
     .expect("a client");
-    events::Emitter::new(client, None)
+    events::Emitter::new(client, None, true)
 }
 
 fn exposure() -> Exposure {

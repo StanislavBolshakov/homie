@@ -170,11 +170,13 @@ async fn drive(
     };
     let concurrency = config.concurrency;
     let dns = providers::start(&config)?;
+    // The ring of the events is kept for the web interface alone.
     let emitter = events::Emitter::new(
         client.clone(),
         std::env::var("CONTROLLER_POD_NAME")
             .ok()
             .filter(|name| !name.is_empty()),
+        ui.is_some(),
     );
     let controller = Controller::new(
         Api::<Exposure>::all(client.clone()),

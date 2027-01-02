@@ -5,7 +5,7 @@
 //! Which events a change of the status asks for is pure. Writing them is
 //! best effort: an event that cannot be written is logged, and a pass never
 //! fails for it. Every event asked for is kept in a [`Ring`] of the last
-//! ones, for a reader of the process.
+//! ones when a reader holds one.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -159,6 +159,11 @@ impl Ring {
         lock(&self.0).entries.iter().cloned().collect()
     }
 
+    /// How many events the ring was given.
+    pub fn written(&self) -> u64 {
+        lock(&self.0).next
+    }
+
     fn write(&self, kind: EventType, reason: &str, note: &str, object: String) {
         let mut held = lock(&self.0);
         held.next += 1;
@@ -179,11 +184,13 @@ fn lock(ring: &Mutex<Held>) -> MutexGuard<'_, Held> {
     ring.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Writes the events of an Exposure, and keeps them in a ring. Off: nothing
-/// is written, and nothing is collected anywhere.
+/// Writes the events of an Exposure, and keeps them in a ring when a reader
+/// asked for one. Off: nothing is written, and nothing is collected anywhere.
 #[derive(Clone)]
 pub struct Emitter {
     recorder: Option<Recorder>,
+    /// Whether the events are kept in the ring.
+    kept: bool,
     ring: Ring,
 }
 
@@ -192,13 +199,15 @@ impl Emitter {
     pub fn off() -> Self {
         Self {
             recorder: None,
+            kept: false,
             ring: Ring::default(),
         }
     }
 
     /// An emitter for the controller `homie`, on the pod `instance` when
-    /// there is a name for it.
-    pub fn new(client: kube::Client, instance: Option<String>) -> Self {
+    /// there is a name for it. It keeps every event in its ring when `ring`
+    /// is set: for a reader of the process.
+    pub fn new(client: kube::Client, instance: Option<String>, ring: bool) -> Self {
         Self {
             recorder: Some(Recorder::new(
                 client,
@@ -207,6 +216,7 @@ impl Emitter {
                     instance,
                 },
             )),
+            kept: ring,
             ring: Ring::default(),
         }
     }
@@ -242,16 +252,18 @@ impl Emitter {
             return;
         };
         let note = clipped(&note.into());
-        self.ring.write(
-            kind,
-            reason,
-            &note,
-            format!(
-                "{}/{}",
-                exposure.namespace().unwrap_or_default(),
-                exposure.name_any()
-            ),
-        );
+        if self.kept {
+            self.ring.write(
+                kind,
+                reason,
+                &note,
+                format!(
+                    "{}/{}",
+                    exposure.namespace().unwrap_or_default(),
+                    exposure.name_any()
+                ),
+            );
+        }
         let reference = ObjectReference {
             api_version: Some(Exposure::api_version(&()).to_string()),
             kind: Some("Exposure".to_owned()),

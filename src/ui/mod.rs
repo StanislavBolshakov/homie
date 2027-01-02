@@ -43,7 +43,7 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::api::Exposure;
 use crate::config::Config;
 use crate::controller::events::Ring;
-use state::{Body, Snapshot};
+use state::{Body, Events, Snapshot};
 
 /// Why the web interface cannot run.
 #[derive(Debug, thiserror::Error)]
@@ -81,13 +81,16 @@ pub struct Site {
     config: Arc<Config>,
     exposures: Store<Exposure>,
     state: Snapshot,
-    events: Ring,
+    /// The events the controller wrote.
+    ring: Ring,
+    /// The events as one body, built again when one is written.
+    events: Events,
 }
 
 impl Site {
     /// The site of a configuration. The configuration has the `ui` section:
     /// the listener is bound only then.
-    pub fn new(config: Config, exposures: Store<Exposure>, events: Ring) -> Self {
+    pub fn new(config: Config, exposures: Store<Exposure>, ring: Ring) -> Self {
         let ui = config
             .ui
             .as_ref()
@@ -101,7 +104,8 @@ impl Site {
             config: Arc::new(config),
             exposures,
             state: Snapshot::default(),
-            events,
+            ring,
+            events: Events::default(),
         }
     }
 }

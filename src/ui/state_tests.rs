@@ -5,7 +5,8 @@ use kube::runtime::watcher::Event;
 
 use crate::api::{Exposure, ExposureSpec, Publication, ServiceRef, SpecHostname};
 use crate::config::Config;
-use crate::ui::state::{Body, Snapshot};
+use crate::controller::events::{Emitter, PUBLISHED};
+use crate::ui::state::{Body, Events, Snapshot};
 
 fn config() -> Config {
     serde_saphyr::from_str(
@@ -80,4 +81,59 @@ async fn the_state_is_built_again_at_most_once_a_second() {
     // And it holds for another second.
     let held = snapshot.get(&config, &store);
     assert_eq!(held.etag, built.etag);
+}
+
+fn client() -> kube::Client {
+    kube::Client::try_from(kube::Config::new(
+        "http://127.0.0.1:9".parse().expect("an address"),
+    ))
+    .expect("a client")
+}
+
+/// The Exposure `git` of a Service `forgejo` on 3000.
+fn eventful() -> Exposure {
+    Exposure::new(
+        "git",
+        ExposureSpec {
+            service_ref: Some(ServiceRef {
+                name: "forgejo".to_owned(),
+                port: 3000,
+            }),
+            address: None,
+            addresses: None,
+            routes: None,
+            internal: Default::default(),
+            external: Default::default(),
+        },
+    )
+}
+
+#[tokio::test]
+async fn the_events_are_one_body_until_one_is_written() {
+    let emitter = Emitter::new(client(), None, true);
+    let ring = emitter.ring();
+    let events = Events::default();
+
+    let empty = events.get(&ring);
+    assert_eq!(empty.bytes.as_ref(), br#"{"events":[]}"#);
+    // The body built once is answered as it is: the same bytes, not a copy.
+    assert!(std::ptr::eq(
+        events.get(&ring).bytes.as_ptr(),
+        empty.bytes.as_ptr()
+    ));
+
+    emitter
+        .normal(&eventful(), PUBLISHED, "every requested part is ready")
+        .await;
+    let written = events.get(&ring);
+    assert_ne!(written.etag, empty.etag);
+    assert!(
+        String::from_utf8_lossy(&written.bytes).contains(PUBLISHED),
+        "{}",
+        String::from_utf8_lossy(&written.bytes)
+    );
+    assert!(std::ptr::eq(
+        events.get(&ring).bytes.as_ptr(),
+        written.bytes.as_ptr()
+    ));
 }

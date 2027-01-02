@@ -195,7 +195,14 @@ async fn an_emitter_that_is_off_writes_nothing_and_one_that_is_on_is_ready() {
         "http://127.0.0.1:9".parse().expect("an address"),
     ))
     .expect("a client");
-    assert!(events::Emitter::new(client, Some("homie-abc".to_owned())).is_on());
+    assert!(events::Emitter::new(client.clone(), Some("homie-abc".to_owned()), false).is_on());
+
+    // An emitter built with no ring keeps none of what it writes.
+    let unread = events::Emitter::new(client, None, false);
+    unread
+        .normal(&exposure, PUBLISHED, "written to the server alone")
+        .await;
+    assert!(unread.ring().entries().is_empty());
 }
 
 /// An emitter whose server is not there: every event fails to be written
@@ -205,7 +212,7 @@ fn emitter() -> (events::Emitter, Exposure) {
         "http://127.0.0.1:9".parse().expect("an address"),
     ))
     .expect("a client");
-    (events::Emitter::new(client, None), exposure())
+    (events::Emitter::new(client, None, true), exposure())
 }
 
 #[tokio::test]

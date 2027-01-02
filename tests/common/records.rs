@@ -138,7 +138,7 @@ impl Rig {
         let api = FakeApi::start().await;
         let caches = pass::Caches::served(&api, services);
         let emitter = if events {
-            Emitter::new(api.client(), Some("homie-test".to_owned()))
+            Emitter::new(api.client(), Some("homie-test".to_owned()), false)
         } else {
             Emitter::off()
         };

@@ -1,6 +1,6 @@
 //! The bodies as they are answered, each with the tag a client sends back
-//! to ask whether it changed, and the state of the Exposures built again at
-//! most once a second.
+//! to ask whether it changed; the state of the Exposures, built again at most
+//! once a second; and the events, built again when one is written.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -12,7 +12,8 @@ use serde::Serialize;
 
 use crate::api::Exposure;
 use crate::config::Config;
-use crate::ui::view;
+use crate::controller::events::Ring;
+use crate::ui::{events, view};
 
 /// How long a built state is answered as it is.
 const FRESH: Duration = Duration::from_secs(1);
@@ -66,6 +67,31 @@ impl Snapshot {
         }
         let body = Body::json(&view::state(config, &exposures.state()));
         *held = Some((Instant::now(), body.clone()));
+        body
+    }
+}
+
+/// The events as one body, built again when an event was written since: the
+/// ring is read then, and not once per reader.
+#[derive(Debug, Default)]
+pub struct Events(Mutex<Option<(u64, Body)>>);
+
+impl Events {
+    /// The body. One built of the events the ring holds now is answered as
+    /// it is.
+    pub fn get(&self, ring: &Ring) -> Body {
+        // How many events were written is read before the ring is: one
+        // written in between makes the next request build again, and no
+        // request is ever answered a body that lacks it.
+        let written = ring.written();
+        let mut held = lock(&self.0);
+        if let Some((built_of, body)) = held.as_ref()
+            && *built_of == written
+        {
+            return body.clone();
+        }
+        let body = Body::json(&events::events(ring));
+        *held = Some((written, body.clone()));
         body
     }
 }
