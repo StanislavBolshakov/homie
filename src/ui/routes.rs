@@ -58,9 +58,11 @@ impl Told {
     }
 }
 
-/// The routes: one line per route of `spec.routes`; for a Service, its
-/// HTTPS route and one TCP route per port of each publication. Nothing for
-/// addresses.
+/// The routes: one line per route of `spec.routes`; for a Service, one HTTPS
+/// route per publication its spec enables, on the entry point of that
+/// publication and the condition of its route. Nothing for addresses. The
+/// TCP ports of the configuration make no route: a TCP route is a route of
+/// `spec.routes` alone.
 pub fn routes(
     config: &Config,
     spec: &ExposureSpec,
@@ -74,45 +76,26 @@ pub fn routes(
             .map(|route| listed(config, spec, route, status))
             .collect();
     };
-    let scopes = enabled(spec);
-    let mut routes = Vec::new();
-    if !scopes.is_empty() {
-        let of = told(
-            scopes
-                .iter()
-                .map(|scope| route_condition(status, *scope))
-                .collect(),
-        );
-        routes.push(line(
-            String::new(),
-            "HTTPS",
-            i32::from(config.https_port()),
-            service,
-            Made::of(config, spec, &scopes, Protocol::Https, config.https_port()),
-            of,
-        ));
-    }
-    for scope in &scopes {
-        let of = told(vec![route_condition(status, *scope)]);
-        for entry in config.routes.tcp.get(*scope) {
+    enabled(spec)
+        .into_iter()
+        .map(|scope| {
             let made = Made::of(
                 config,
                 spec,
-                std::slice::from_ref(scope),
-                Protocol::Tcp,
-                entry.port,
+                std::slice::from_ref(&scope),
+                Protocol::Https,
+                config.https_port(),
             );
-            routes.push(line(
+            line(
                 String::new(),
-                "TCP",
-                i32::from(entry.port),
+                "HTTPS",
+                i32::from(config.https_port()),
                 service,
                 made,
-                of.clone(),
-            ));
-        }
-    }
-    routes
+                told(vec![route_condition(status, scope)]),
+            )
+        })
+        .collect()
 }
 
 /// A route of `spec.routes`: its line in the status says whether it is
@@ -177,7 +160,8 @@ fn line(
 }
 
 /// Where a route is made for: the names of its publications, the
-/// publications, and the entry points that serve it, one per publication.
+/// publications, and the entry points that serve it, one per publication;
+/// a TCP route is made for the publications alone.
 struct Made {
     hostnames: Vec<String>,
     scopes: Vec<&'static str>,
@@ -200,10 +184,15 @@ impl Made {
             Protocol::Tcp => crate::model::Protocol::Tcp,
         };
         Self {
-            hostnames: scopes
-                .iter()
-                .flat_map(|scope| names(spec, *scope))
-                .collect(),
+            // A TCP route takes every connection: it is made for no name.
+            hostnames: if protocol == Protocol::Tcp {
+                Vec::new()
+            } else {
+                scopes
+                    .iter()
+                    .flat_map(|scope| names(spec, *scope))
+                    .collect()
+            },
             scopes: scopes.iter().map(|scope| scope.as_str()).collect(),
             entry_points: scopes
                 .iter()

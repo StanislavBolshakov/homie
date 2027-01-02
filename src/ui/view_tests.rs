@@ -121,7 +121,7 @@ fn an_exposure_with_no_status_is_shown_with_its_spec_and_nothing_known() {
 }
 
 #[test]
-fn the_routes_of_a_service_follow_its_publications_the_tcp_ports_and_the_conditions() {
+fn the_routes_of_a_service_are_one_https_route_per_publication_and_no_tcp_route() {
     let config = parsed(
         "{ entryPoints: { internal: private, external: public }, tcp: { internal: [{ port: 22, entryPoint: ssh }] } }",
         "readiness: { resolver: 192.0.2.53:53, port: 8443 }\n",
@@ -149,32 +149,40 @@ fn the_routes_of_a_service_follow_its_publications_the_tcp_ports_and_the_conditi
     });
     let shown = view::exposure(&config, &exposure);
     assert_eq!(shown.observed, 3);
+    // The TCP port the configuration lists makes no route: a Service has its
+    // HTTPS route per publication, and nothing else.
     assert_eq!(shown.routes.len(), 2);
+    assert!(
+        shown.routes.iter().all(|route| route.protocol == "HTTPS"),
+        "{:?}",
+        shown.routes
+    );
 
-    // One HTTPS route for both publications: the one not delivered says why,
-    // and since when.
-    let https = &shown.routes[0];
-    assert_eq!(https.protocol, "HTTPS");
-    assert_eq!(https.port, 8443);
-    assert_eq!(https.hostnames, ["git.example.com", "git.example.net"]);
-    assert_eq!(https.scopes, ["internal", "external"]);
-    assert_eq!(https.state, State::Degraded);
-    assert_eq!(https.reason, reason::EXTERNAL_UNAVAILABLE);
-    assert_eq!(https.message, "no public DNS provider");
-    assert_eq!(https.since, "2023-11-14T22:16:40Z");
-    // The entry points: one per publication for HTTPS.
-    assert_eq!(https.entry_points, ["private", "public"]);
-
-    // A TCP route per port of a publication, on the state of that publication.
-    let tcp = &shown.routes[1];
-    assert_eq!(tcp.protocol, "TCP");
-    assert_eq!(tcp.port, 22);
-    assert_eq!(tcp.scopes, ["internal"]);
-    assert_eq!(tcp.hostnames, ["git.example.com"]);
-    assert_eq!(tcp.state, State::Ready);
-    // The entry point of the port.
-    assert_eq!(tcp.entry_points, ["ssh"]);
-    assert_eq!(tcp.since, "2023-11-14T22:15:00Z");
+    // Each publication is a route of its own, on the state of its condition.
+    let internal = &shown.routes[0];
+    assert_eq!(internal.port, 8443);
+    assert_eq!(internal.hostnames, ["git.example.com"]);
+    assert_eq!(internal.scopes, ["internal"]);
+    assert_eq!(internal.state, State::Ready);
+    assert_eq!(internal.reason, reason::SERVED);
+    assert_eq!(internal.since, "2023-11-14T22:15:00Z");
+    assert_eq!(internal.entry_points, ["private"]);
+    let external = &shown.routes[1];
+    assert_eq!(external.port, 8443);
+    assert_eq!(external.hostnames, ["git.example.net"]);
+    assert_eq!(external.scopes, ["external"]);
+    assert_eq!(external.state, State::Degraded);
+    assert_eq!(external.reason, reason::EXTERNAL_UNAVAILABLE);
+    assert_eq!(external.message, "no public DNS provider");
+    assert_eq!(external.since, "2023-11-14T22:16:40Z");
+    assert_eq!(external.entry_points, ["public"]);
+    // Both lead to the Service.
+    for route in &shown.routes {
+        assert_eq!(
+            (route.service.as_str(), route.service_port),
+            ("forgejo", 3000)
+        );
+    }
 
     // The conditions, each with the time of its last change.
     assert_eq!(shown.conditions.len(), 2);
@@ -182,6 +190,19 @@ fn the_routes_of_a_service_follow_its_publications_the_tcp_ports_and_the_conditi
     assert_eq!(shown.conditions[0].status, "True");
     assert_eq!(shown.conditions[0].since, "2023-11-14T22:15:00Z");
     assert_eq!(shown.conditions[1].since, "2023-11-14T22:16:40Z");
+}
+
+#[test]
+fn a_service_on_one_publication_has_one_route_whatever_the_tcp_ports_list() {
+    let config = parsed(
+        "{ entryPoints: { internal: private, external: public }, tcp: { internal: [{ port: 22, entryPoint: ssh }] } }",
+        "",
+    );
+    let exposure = exposure(&["git.example.com"], &[]);
+    let shown = view::exposure(&config, &exposure);
+    assert_eq!(shown.routes.len(), 1, "{:?}", shown.routes);
+    assert_eq!(shown.routes[0].protocol, "HTTPS");
+    assert_eq!(shown.routes[0].scopes, ["internal"]);
 }
 
 #[test]
@@ -289,6 +310,9 @@ fn the_routes_of_spec_routes_come_from_the_lines_of_the_status() {
     );
     assert_eq!(shown.routes[0].scopes, ["internal"]);
     assert_eq!(shown.routes[0].hostnames, ["git.example.com"]);
+    // A TCP route is made for the publication, and for no name.
+    assert_eq!(shown.routes[1].scopes, ["internal"]);
+    assert!(shown.routes[1].hostnames.is_empty());
 }
 
 #[test]

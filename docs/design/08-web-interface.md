@@ -101,14 +101,14 @@ condition from its status and its reason, a record from the condition of
 its provider.
 
 The state is computed from the store of the controller and from the
-configuration by pure functions (`src/ui`): a route of a Service from the
-condition of its publication and the TCP ports of the configuration, a route
-of `spec.routes` from its line in the status, a record from
-`status.published`, the zones of CoreDNS and the providers that are on, a
-secret as its file. It is built again at most once a second, the events
-again when one is written, and both are answered with an `ETag`: a request
-that sends the tag back has a `304` and no body. The ring of the events is
-kept for the interface alone.
+configuration by pure functions (`src/ui`): one route of a Service per
+publication its spec enables, from the condition of that publication, a
+route of `spec.routes` from its line in the status (the TCP routes are
+these alone), a record from `status.published`, the zones of CoreDNS and the
+providers that are on, a secret as its file. It is built again at most once a
+second, the events again when one is written, and both are answered with an
+`ETag`: a request that sends the tag back has a `304` and no body. The ring of
+the events is kept for the interface alone.
 
 The pages ask for the state every 2 s while the page is seen, and for
 nothing while it is hidden; seen again, they ask at once. The events are
