@@ -4,79 +4,147 @@
 
 :root {
   color-scheme: light;
-  --background: oklch(0.975 0.003 250);
-  --foreground: oklch(0.2 0.012 260);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.2 0.012 260);
-  --muted: oklch(0.94 0.004 250);
-  --muted-foreground: oklch(0.5 0.016 255);
-  --border: oklch(0.89 0.005 250);
-  --input: oklch(0.86 0.006 250);
-  --primary: oklch(0.55 0.18 268);
-  --primary-foreground: oklch(0.985 0.003 250);
-  --ready: oklch(0.46 0.11 160);
-  --degraded: oklch(0.47 0.16 26);
-  --pending: oklch(0.47 0.11 65);
-  --off: oklch(0.62 0.012 250);
+  --background: #f4f7f6;
+  --foreground: #17221f;
+  --card: #ffffff;
+  --muted: #e8eeec;
+  --muted-foreground: #465754;
+  --faint: #566763;
+  --sunken: #f7faf9;
+  --selected: #dcf3e8;
+  --border: #a5b7b2;
+  --input: #8da29c;
+  --accent: #a7f3c7;
+  --accent-foreground: #132820;
+  --primary: #0d7a55;
+  --primary-foreground: #f1f5f2;
+  --ready: #0a704a;
+  --degraded: #8f5310;
+  --pending: #2559a6;
+  --off: #566763;
+  --web: #2559a6;
+  --tcp: #8f5310;
 }
 
 .dark {
   color-scheme: dark;
-  --background: oklch(0.165 0.006 260);
-  --foreground: oklch(0.94 0.004 255);
-  --card: oklch(0.2 0.007 260);
-  --card-foreground: oklch(0.94 0.004 255);
-  --muted: oklch(0.255 0.008 260);
-  --muted-foreground: oklch(0.7 0.012 255);
-  --border: oklch(0.26 0.009 260);
-  --input: oklch(0.33 0.01 260);
-  --primary: oklch(0.7 0.14 268);
-  --primary-foreground: oklch(0.17 0.01 260);
-  --ready: oklch(0.74 0.15 160);
-  --degraded: oklch(0.7 0.18 26);
-  --pending: oklch(0.82 0.14 78);
-  --off: oklch(0.66 0.012 255);
+  --background: #0e1518;
+  --foreground: #f1f5f2;
+  --card: #131d20;
+  --muted: #172226;
+  --muted-foreground: #b4c2c0;
+  --faint: #8fa3a1;
+  --sunken: #111a1d;
+  --selected: #1d3331;
+  --border: #40585d;
+  --input: #526a6f;
+  --accent: #a7f3c7;
+  --accent-foreground: #132820;
+  --primary: #a7f3c7;
+  --primary-foreground: #132820;
+  --ready: #68dca4;
+  --degraded: #f0bb7a;
+  --pending: #8ebdf5;
+  --off: #869b99;
+  --web: #8ebdf5;
+  --tcp: #f0bb7a;
+}
+
+@theme {
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --radius-chip: 5px;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--faint);
+  --color-sunken: var(--sunken);
+  --color-selected: var(--selected);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-ready: var(--ready);
   --color-degraded: var(--degraded);
   --color-pending: var(--pending);
   --color-off: var(--off);
-  --font-sans:
-    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Inter,
-    "Helvetica Neue", Arial, sans-serif;
-  --font-mono:
-    ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --color-web: var(--web);
+  --color-tcp: var(--tcp);
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 
 body {
   @apply bg-background text-foreground font-sans antialiased;
   font-size: 14px;
-  line-height: 1.5rem;
+  line-height: 1.45;
+}
+
+/* The width of the page: most of the screen, 1920 px at most, the same for the header and the body. */
+.wrap {
+  @apply mx-auto w-[94%] max-w-[1920px];
+}
+
+/* The scroll bar of a part that scrolls inside the page. */
+.scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* The mark of the brand: a tile set a little aslope, its icon set straight. */
+.mark {
+  transform: rotate(-5deg);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 10%, transparent);
+}
+.mark svg {
+  transform: rotate(5deg);
+}
+
+/* The field a publication path is drawn on. */
+.diagram {
+  background-color: var(--sunken);
+  background-image: radial-gradient(
+    color-mix(in oklab, var(--foreground) 20%, transparent) 0.65px,
+    transparent 0.65px
+  );
+  background-size: 12px 12px;
+}
+
+/* The line of the state at the left of the row that is chosen. */
+.row-chosen::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  background: var(--accent);
+  border-radius: 0 4px 4px 0;
 }
 
 .tnum {
   font-variant-numeric: tabular-nums;
 }
 
+/* The line under the title of a cell: its words, each in a chip or in mono. */
+.under {
+  @apply mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-[1.35] text-muted-foreground;
+}
+
 :focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 
 ::selection {
-  background: color-mix(in oklab, var(--primary) 30%, transparent);
+  background: color-mix(in oklab, var(--accent) 30%, transparent);
 }
 
 input[type='search']::-webkit-search-cancel-button {

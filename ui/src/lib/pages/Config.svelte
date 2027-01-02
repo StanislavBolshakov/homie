@@ -1,67 +1,89 @@
 <script lang="ts">
-  import { store } from '../api.svelte';
+  import { store, readConfig } from '../api.svelte';
+  import { grouped, read } from '../config';
   import Badge from '../ui/Badge.svelte';
-  import Card from '../ui/Card.svelte';
+  import Copy from '../ui/Copy.svelte';
+  import Cpu from '@lucide/svelte/icons/cpu';
+  import Network from '@lucide/svelte/icons/network';
+  import Plug from '@lucide/svelte/icons/plug';
+  import ShieldCheck from '@lucide/svelte/icons/shield-check';
+  import Settings2 from '@lucide/svelte/icons/settings-2';
+  import Braces from '@lucide/svelte/icons/braces';
+  import type { Component } from 'svelte';
+  import type { LucideProps } from '@lucide/svelte';
 
-  const secret = /\(set\)/;
+  type Icon = Component<LucideProps>;
+  const ICON: Record<string, Icon> = {
+    Controller: Cpu,
+    Ingress: Network,
+    'DNS providers': Plug,
+    Readiness: ShieldCheck,
+    UI: Settings2,
+    Other: Braces,
+  };
 
-  function setting(key: string): string | undefined {
-    return store.config.find(([k]) => k === key)?.[1];
-  }
+  // A value that says a secret is set, as the API writes it.
+  const SECRET = ' (set)';
 
-  // A number of seconds, as it reads best.
-  function span(seconds: string | undefined): string {
-    const n = Number(seconds);
-    if (!seconds || !Number.isFinite(n)) return seconds ?? '';
-    return n >= 60 && n % 60 === 0 ? `${n / 60} min` : `${n} s`;
-  }
+  const groups = $derived(grouped(store.config));
 
-  const shown = $derived([
-    { label: 'CoreDNS', on: setting('coredns.server') !== undefined, value: setting('coredns.zones') },
-    { label: 'MikroTik', on: setting('mikrotik.url') !== undefined, value: '' },
-    { label: 'Active check', on: setting('readiness.resolver') !== undefined, value: span(setting('readiness.schedule.interval')) },
-    { label: 'Identity', value: setting('clusterId') ?? '', mono: true },
-  ]);
+  $effect(() => {
+    void readConfig();
+  });
 </script>
 
-<div class="space-y-6">
-  <h1 class="text-2xl font-semibold tracking-tight">Configuration</h1>
+{#if store.configFailing}
+  <p class="mb-4 rounded-control bg-degraded/10 px-3 py-2 text-sm text-degraded" role="status">
+    The configuration could not be read: {store.config.length ? 'what is shown is from its last answer.' : 'nothing is shown.'}
+  </p>
+{/if}
 
-  <div
-    class="grid grid-cols-2 gap-4 lg:grid-cols-4 lg:divide-x lg:divide-border lg:overflow-hidden lg:rounded-xl lg:border lg:border-border lg:bg-card lg:shadow-xs dark:lg:shadow-none"
-  >
-    {#each shown as fact (fact.label)}
-      <div class="min-w-0 rounded-xl border border-border bg-card px-4 py-4 lg:rounded-none lg:border-0 lg:px-5 lg:py-5">
-        <div class="text-xs font-medium tracking-wider text-muted-foreground uppercase">{fact.label}</div>
-        <div class="mt-3 flex items-center gap-2">
-          {#if fact.on !== undefined}
-            <Badge tone={fact.on ? 'ready' : 'off'}>{fact.on ? 'on' : 'off'}</Badge>
-          {/if}
-          {#if fact.value}
-            <span class="truncate text-sm {fact.mono ? 'font-mono' : ''}">{fact.value}</span>
-          {/if}
-        </div>
-      </div>
+{#if groups.length === 0 && !store.configFailing}
+  <p class="py-10 text-center text-sm text-faint">No setting is shown.</p>
+{:else}
+  <div class="columns-1 gap-4 md:columns-2 2xl:columns-3">
+    {#each groups as group (group.name)}
+      {const Icon = $derived(ICON[group.name])}
+      <section class="mb-4 break-inside-avoid min-w-0 overflow-hidden rounded-card border border-border bg-card" aria-label={group.name}>
+        <header class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
+          <span class="grid size-7 place-items-center rounded-control bg-muted text-muted-foreground"><Icon size={15} strokeWidth={1.75} /></span>
+          <h2 class="text-sm font-semibold">{group.name}</h2>
+          <span class="tnum ml-auto text-xs text-faint">{group.rows.length}</span>
+        </header>
+        {#if group.providers.length}
+          <div class="flex flex-wrap items-center gap-1.5 border-b border-border bg-sunken px-4 py-2">
+            {#each group.providers as provider (provider.name)}
+              <span class="inline-flex items-center gap-1.5 text-xs" title={provider.detail || undefined}>
+                <span class="text-muted-foreground">{provider.name}</span>
+                {#if provider.on === undefined}
+                  <Badge tone="unknown">Unknown</Badge>
+                {:else if provider.on}
+                  <Badge tone="ready">Enabled</Badge>
+                {:else}
+                  <Badge tone="disabled">Disabled</Badge>
+                {/if}
+              </span>
+            {/each}
+          </div>
+        {/if}
+        <dl class="divide-y divide-border">
+          {#each group.rows as [key, raw] (key)}
+            {const secret = $derived(raw.endsWith(SECRET))}
+            <div class="flex items-center gap-3 px-4 py-2 hover:bg-muted">
+              <dt class="w-[58%] min-w-0 shrink-0 truncate font-mono text-xs text-muted-foreground" title={key}>{key}</dt>
+              <dd class="flex min-w-0 flex-1 items-center gap-0.5">
+                {#if secret}
+                  <span class="truncate font-mono text-xs text-faint" title={raw.slice(0, -SECRET.length)}>{raw.slice(0, -SECRET.length)}</span>
+                  <span class="ml-1 rounded-chip border border-border px-1.5 py-px font-mono text-xs whitespace-nowrap text-faint">•••• set</span>
+                {:else}
+                  <span class="truncate font-mono text-xs" title={raw}>{read(raw)}</span>
+                {/if}
+                <Copy value={raw} label={key} />
+              </dd>
+            </div>
+          {/each}
+        </dl>
+      </section>
     {/each}
   </div>
-
-  <Card flush>
-    <dl class="divide-y divide-border">
-      {#each store.config as [key, value] (key)}
-        <div class="flex flex-col gap-1 px-5 py-3 md:flex-row md:items-center md:justify-between md:gap-6">
-          <dt class="font-mono text-xs leading-6 text-muted-foreground">{key}</dt>
-          <dd class="min-w-0 md:text-right">
-            {#if secret.test(value)}
-              <span class="inline-flex flex-wrap items-center gap-2">
-                <Badge>{value.replace(secret, '')}</Badge>
-                <span class="font-mono text-xs text-muted-foreground">•••••• set</span>
-              </span>
-            {:else}
-              <span class="font-mono text-xs leading-6 break-all">{value}</span>
-            {/if}
-          </dd>
-        </div>
-      {/each}
-    </dl>
-  </Card>
-</div>
+{/if}

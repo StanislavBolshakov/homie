@@ -1,83 +1,106 @@
 <script lang="ts">
-  import { clock, ago } from '../model';
-  import { store } from '../api.svelte';
-  import Badge from '../ui/Badge.svelte';
-  import Card from '../ui/Card.svelte';
+  import { store, useEvents } from '../api.svelte';
+  import { go, pathOf } from '../router.svelte';
+  import { ago, moment } from '../model';
   import Segmented from '../ui/Segmented.svelte';
-  import { go } from '../router.svelte';
+  import CircleX from '@lucide/svelte/icons/circle-x';
+  import Info from '@lucide/svelte/icons/info';
+  import Search from '@lucide/svelte/icons/search';
 
   type Kind = 'all' | 'Warning' | 'Normal';
   let kind: Kind = $state('all');
+  let query = $state('');
 
-  const segments: { value: Kind; label: string }[] = [
-    { value: 'all', label: 'All' },
-    { value: 'Warning', label: 'Warnings' },
-    { value: 'Normal', label: 'Normal' },
-  ];
-  const shown = $derived(kind === 'all' ? store.events : store.events.filter((ev) => ev.type === kind));
+  // The clock the ages are read on.
+  let now = $state(Date.now());
+  $effect(() => {
+    const tick = setInterval(() => (now = Date.now()), 30_000);
+    return () => clearInterval(tick);
+  });
 
-  function link(object: string): string {
+  const counts = $derived({
+    all: store.events.length,
+    Warning: store.events.filter((event) => event.type === 'Warning').length,
+    Normal: store.events.filter((event) => event.type === 'Normal').length,
+  });
+  const segments = $derived<{ value: Kind; label: string; count: number }[]>([
+    { value: 'all', label: 'All', count: counts.all },
+    { value: 'Warning', label: 'Warnings', count: counts.Warning },
+    { value: 'Normal', label: 'Normal', count: counts.Normal },
+  ]);
+  // The events of the kind chosen that the search finds, by object, reason or message.
+  const shown = $derived.by(() => {
+    const search = query.trim().toLowerCase();
+    return store.events.filter(
+      (event) =>
+        (kind === 'all' || event.type === kind) &&
+        (!search || [event.object, event.reason, event.message].join(' ').toLowerCase().includes(search)),
+    );
+  });
+
+  // The object of an event, where the registry shows its Exposure.
+  function open(object: string): string {
     const [namespace, name] = object.split('/');
-    return `/exposures/${namespace}/${name}`;
+    return pathOf('all', namespace, name);
   }
+
+  $effect(() => useEvents());
 </script>
 
-<div class="space-y-6">
-  <div class="flex items-baseline gap-3">
-    <h1 class="text-2xl font-semibold tracking-tight">Events</h1>
-    <p class="tnum text-sm text-muted-foreground">last 200</p>
-  </div>
+<div class="mb-4 flex flex-wrap items-center gap-3">
+  <Segmented value={kind} options={segments} onSelect={(next) => (kind = next)} />
+  <label class="flex w-[300px] max-w-full flex-1 items-center gap-2 rounded-control border border-border bg-card px-3 py-2 text-faint max-[650px]:w-full max-[650px]:basis-full min-[1024px]:flex-none min-[1024px]:w-[360px]">
+    <Search size={16} strokeWidth={1.75} aria-hidden="true" />
+    <input
+      type="search"
+      aria-label="Search by object, reason or message"
+      placeholder="Search by object, reason, message…"
+      bind:value={query}
+      class="w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-faint"
+    />
+  </label>
+</div>
 
-  <Segmented bind:value={kind} options={segments} />
+{#if store.eventsFailing}
+  <p class="mb-4 rounded-control bg-degraded/10 px-3 py-2 text-sm text-degraded" role="status">
+    The events could not be read: what is shown is from {ago(new Date(store.eventsUpdated).toISOString(), now)}.
+  </p>
+{/if}
 
-  <div class="hidden md:block">
-  <Card flush>
-    <div class="overflow-x-auto">
-      <table class="w-full text-sm">
-        <thead>
-          <tr class="border-b border-border text-left text-xs text-muted-foreground">
-            <th class="tnum px-5 py-3 font-medium">Time</th>
-            <th class="px-5 py-3 font-medium">Type</th>
-            <th class="px-5 py-3 font-medium">Reason</th>
-            <th class="px-5 py-3 font-medium">Object</th>
-            <th class="px-5 py-3 font-medium">Message</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-border">
-          {#each shown as ev (ev.id)}
-            <tr class="transition-colors hover:bg-muted/60">
-              <td class="tnum px-5 py-3 whitespace-nowrap text-muted-foreground" title={ago(ev.at)}>{clock(ev.at)}</td>
-              <td class="px-5 py-3"><Badge tone={ev.type === 'Warning' ? 'degraded' : 'ready'}>{ev.type}</Badge></td>
-              <td class="px-5 py-3 font-mono text-xs leading-6">{ev.reason}</td>
-              <td class="px-5 py-3">
-                <button class="font-mono text-xs leading-6 text-primary hover:underline" onclick={() => go(link(ev.object))}>{ev.object}</button>
-              </td>
-              <td class="px-5 py-3 text-muted-foreground">{ev.message}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  </Card>
-  </div>
-
-  <div class="md:hidden">
-  <Card flush>
-    <ul class="divide-y divide-border">
-      {#each shown as ev (ev.id)}
-        <li class="px-5 py-3">
-          <div class="flex items-center gap-2 text-xs">
-            <span class="grid w-4 shrink-0 place-items-center">
-              <span class="size-1.5 rounded-full {ev.type === 'Warning' ? 'bg-degraded' : 'bg-ready'}"></span>
-            </span>
-            <span class="tnum text-muted-foreground">{clock(ev.at)}</span>
-            <span class="truncate font-mono font-medium" title={ev.reason}>{ev.reason}</span>
-            <button class="ml-auto truncate pl-4 font-mono text-muted-foreground" title={ev.object} onclick={() => go(link(ev.object))}>{ev.object}</button>
+<section class="overflow-hidden rounded-card border border-border bg-card" aria-label="Events">
+  {#if shown.length === 0}
+    <p class="py-10 text-center text-sm text-faint">
+      {store.events.length === 0 ? 'No event yet.' : 'No event matches.'}
+    </p>
+  {:else}
+    <ol>
+      {#each shown as event (event.id)}
+        {const warning = $derived(event.type === 'Warning')}
+        <li class="relative flex gap-3 border-b border-border py-2.5 pr-4 pl-4 last:border-b-0 {warning ? 'bg-degraded/5' : 'hover:bg-muted'}">
+          {#if warning}
+            <span class="absolute inset-y-0 left-0 w-[3px] bg-degraded" aria-hidden="true"></span>
+          {/if}
+          <span class="mt-0.5 grid size-6 shrink-0 place-items-center {warning ? 'text-degraded' : 'text-faint'}">
+            {#if warning}
+              <CircleX size={16} strokeWidth={1.75} />
+            {:else}
+              <Info size={16} strokeWidth={1.75} />
+            {/if}
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="text-sm break-words">{event.message}</div>
+            <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+              <span class="font-mono {warning ? 'text-degraded' : ''}">{event.reason}</span>
+              <span class="text-border" aria-hidden="true">·</span>
+              <button class="font-mono text-primary hover:underline" onclick={() => go(open(event.object))}>{event.object}</button>
+              <span class="text-border" aria-hidden="true">·</span>
+              <time class="tnum" datetime={event.at} title={new Date(event.at).toLocaleString()}>{moment(event.at, now)}</time>
+              <span class="text-border" aria-hidden="true">·</span>
+              <span class="tnum text-faint">{ago(event.at, now)}</span>
+            </div>
           </div>
-          <p class="mt-1 pl-6 text-sm text-muted-foreground">{ev.message}</p>
         </li>
       {/each}
-    </ul>
-  </Card>
-  </div>
-</div>
+    </ol>
+  {/if}
+</section>
